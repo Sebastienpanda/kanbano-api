@@ -9,12 +9,12 @@ import (
 type TaskRole struct {
 	TaskID   uuid.UUID `json:"task_id"`
 	ColumnID uuid.UUID `json:"column_id"`
-	Role     string    `json:"role" enums:"view,edit"`
+	Role     string    `json:"role" enum:"view,edit"`
 }
 
 type TaskAssignee struct {
 	ID            uuid.UUID `json:"id"`
-	Name          *string   `json:"name" extensions:"x-nullable"`
+	Name          *string   `json:"name"`
 	Email         string    `json:"email"`
 	AvatarVersion *string   `json:"-"`
 	IsGuest       bool      `json:"is_guest"`
@@ -24,5 +24,5 @@ type TaskAssignedUser struct {
 	ID            uuid.UUID  `json:"id"`
 	Email         string     `json:"email"`
 	AvatarVersion *string    `json:"-"`
-	Avatar        *AvatarSet `json:"avatar" extensions:"x-nullable"`
+	Avatar        *AvatarSet `json:"avatar"`
 }

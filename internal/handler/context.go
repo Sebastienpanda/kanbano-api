@@ -1,71 +1,42 @@
 package handler
 
 import (
+	"context"
 	"kanbano-api/internal/middleware"
 	"kanbano-api/internal/permissions"
 	"kanbano-api/internal/repository"
-	"net/http"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
-func userIDFromContext(r *http.Request) uuid.UUID {
+func userIDFromContext(ctx context.Context) uuid.UUID {
 	// middleware.AuthRequired always sets UserIDKey to a valid UUID string
 	// before a handler runs; a panic here signals a middleware wiring bug.
 	//nolint:forcetypeassert,errcheck // invariant guaranteed by AuthRequired
-	return uuid.MustParse(r.Context().Value(middleware.UserIDKey).(string))
+	return uuid.MustParse(ctx.Value(middleware.UserIDKey).(string))
 }
 
-func parseUUIDParam(w http.ResponseWriter, r *http.Request, param string) (uuid.UUID, bool) {
-	id, err := uuid.Parse(chi.URLParam(r, param))
+// requireWorkspace resolves the caller's roles on the workspace, along with
+// their guest role on taskID unless it is uuid.Nil. Answers a 404 if the
+// workspace does not exist for the caller (permissions.CanSeeWorkspace).
+func requireWorkspace(ctx context.Context, roleRepo *repository.RoleRepository, workspaceID, taskID uuid.UUID) (permissions.Access, error) {
+	access, err := roleRepo.ResolveAccess(ctx, workspaceID, taskID, userIDFromContext(ctx))
 	if err != nil {
-		badRequest(w, r, "invalid "+param)
-		return uuid.UUID{}, false
-	}
-	return id, true
-}
-
-// requireWorkspace parses the {id} workspace param and resolves the
-// caller's roles on it, along with their guest role on the {taskId} task
-// when the route has one. Writes a 404 and returns false if the workspace
-// does not exist for the caller (permissions.CanSeeWorkspace).
-func requireWorkspace(w http.ResponseWriter, r *http.Request, roleRepo *repository.RoleRepository) (userID, workspaceID uuid.UUID, access permissions.Access, ok bool) {
-	userID = userIDFromContext(r)
-
-	workspaceID, ok = parseUUIDParam(w, r, "id")
-	if !ok {
-		return userID, workspaceID, access, false
-	}
-
-	taskID := uuid.Nil
-	if chi.URLParam(r, "taskId") != "" {
-		taskID, ok = parseUUIDParam(w, r, "taskId")
-		if !ok {
-			return userID, workspaceID, access, false
-		}
-	}
-
-	access, err := roleRepo.ResolveAccess(r.Context(), workspaceID, taskID, userID)
-	if err != nil {
-		serverError(w, r, err)
-		return userID, workspaceID, access, false
+		return access, internalError(ctx, err)
 	}
 	if !permissions.CanSeeWorkspace(access) {
-		notFound(w, r, "workspace not found")
-		return userID, workspaceID, access, false
+		return access, notFoundError(ctx, "workspace not found")
 	}
-
-	return userID, workspaceID, access, true
+	return access, nil
 }
 
-// requirePermission writes a 403 with message and returns false when the
-// caller is not allowed.
-func requirePermission(w http.ResponseWriter, r *http.Request, allowed bool, message string) bool {
+// requirePermission answers a 403 with message when the caller is not
+// allowed.
+func requirePermission(ctx context.Context, allowed bool, message string) error {
 	if !allowed {
-		forbidden(w, r, message)
+		return forbiddenError(ctx, message)
 	}
-	return allowed
+	return nil
 }
 
 // Messages of the 403 answered by requirePermission.

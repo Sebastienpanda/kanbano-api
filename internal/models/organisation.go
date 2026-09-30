@@ -12,7 +12,7 @@ type OrganisationSummary struct {
 	ID     uuid.UUID `json:"id"`
 	Name   string    `json:"name"`
 	UserID uuid.UUID `json:"user_id"`
-	Role   string    `json:"role" enums:"owner,admin,member"`
+	Role   string    `json:"role" enum:"owner,admin,member"`
 }
 
 type Organisation struct {
@@ -26,10 +26,10 @@ type Organisation struct {
 // first, with the 'owner' role and no joined_at.
 type OrganisationMember struct {
 	ID            uuid.UUID  `json:"id"`
-	Name          *string    `json:"name" extensions:"x-nullable"`
+	Name          *string    `json:"name"`
 	AvatarVersion *string    `json:"-"`
-	JoinedAt      *time.Time `json:"joined_at" extensions:"x-nullable"`
-	Role          string     `json:"role" enums:"owner,admin,member"`
+	JoinedAt      *time.Time `json:"joined_at"`
+	Role          string     `json:"role" enum:"owner,admin,member"`
 }
 
 // MemberProfile is a member's identity plus their role in the organisation
@@ -37,9 +37,9 @@ type OrganisationMember struct {
 type MemberProfile struct {
 	ID            uuid.UUID       `json:"id"`
 	Email         string          `json:"email"`
-	Name          *string         `json:"name" extensions:"x-nullable"`
+	Name          *string         `json:"name"`
 	AvatarVersion *string         `json:"-"`
-	Role          string          `json:"role" enums:"owner,admin,member"`
+	Role          string          `json:"role" enum:"owner,admin,member"`
 	Workspaces    []WorkspaceRole `json:"workspaces"`
 }
 
@@ -47,8 +47,8 @@ type WorkspaceRole struct {
 	ID         uuid.UUID `json:"id"`
 	Name       string    `json:"name"`
 	CreatedAt  time.Time `json:"created_at"`
-	Role       string    `json:"role" enums:"view,edit"`
-	Visibility string    `json:"visibility" enums:"private,public"`
+	Role       string    `json:"role" enum:"view,edit"`
+	Visibility string    `json:"visibility" enum:"private,public"`
 }
 
 type OrganisationInvitation struct {
@@ -56,8 +56,8 @@ type OrganisationInvitation struct {
 	OrganisationID uuid.UUID  `json:"organisation_id"`
 	Email          string     `json:"email"`
 	InvitedBy      uuid.UUID  `json:"invited_by"`
-	Status         string     `json:"status" enums:"pending,accepted,declined"`
+	Status         string     `json:"status" enum:"pending,accepted,declined"`
 	CreatedAt      time.Time  `json:"created_at"`
-	RespondedAt    *time.Time `json:"responded_at" extensions:"x-nullable"`
-	Role           *string    `json:"role" enums:"admin,member" extensions:"x-nullable"`
+	RespondedAt    *time.Time `json:"responded_at"`
+	Role           *string    `json:"role" enum:"admin,member"`
 }

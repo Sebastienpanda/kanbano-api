@@ -7,12 +7,9 @@ import (
 	"kanbano-api/internal/permissions"
 	"kanbano-api/internal/repository"
 	"kanbano-api/internal/storage"
-	"kanbano-api/internal/utils"
 	"kanbano-api/internal/ws"
 	"log/slog"
-	"net/http"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
@@ -36,28 +33,6 @@ type TaskHandlerDeps struct {
 	Hub          *ws.Hub
 }
 
-type createTaskBody struct {
-	Name        string     `json:"name" validate:"required,min=1,max=200"`
-	Description *string    `json:"description,omitempty" validate:"omitempty,max=5000"`
-	TagID       *uuid.UUID `json:"tag_id,omitempty"`
-	TagName     *string    `json:"tag_name,omitempty" validate:"omitempty,max=50"`
-	Status      *string    `json:"status,omitempty" enums:"À faire,En cours,Terminé"`
-}
-
-type updateTaskBody struct {
-	Name           *string    `json:"name,omitempty" validate:"omitempty,min=1,max=200"`
-	Description    *string    `json:"description,omitempty" validate:"omitempty,max=5000"`
-	TagID          *uuid.UUID `json:"tag_id,omitempty"`
-	TagName        *string    `json:"tag_name,omitempty" validate:"omitempty,max=50"`
-	Status         *string    `json:"status,omitempty" enums:"À faire,En cours,Terminé"`
-	Position       *int       `json:"position,omitempty" validate:"omitempty,min=0,max=2147483647"`
-	TargetColumnID *uuid.UUID `json:"targetColumnId,omitempty"`
-}
-
-type assignTaskBody struct {
-	MemberID uuid.UUID `json:"member_id" validate:"required"`
-}
-
 // errGuestDescriptionOnly is the 403 of a guest with 'edit' who changes
 // anything but the description of their task.
 const errGuestDescriptionOnly = "guests can only edit the description"
@@ -68,15 +43,11 @@ var validTaskStatuses = map[string]bool{
 	"Terminé":  true,
 }
 
-func validateStatus(w http.ResponseWriter, r *http.Request, status *string) bool {
-	if status == nil || *status == "" {
-		return true
+func validateStatus(ctx context.Context, status *string) error {
+	if status == nil || *status == "" || validTaskStatuses[*status] {
+		return nil
 	}
-	if !validTaskStatuses[*status] {
-		unprocessableEntity(w, r, "invalid status")
-		return false
-	}
-	return true
+	return unprocessableError(ctx, "invalid status")
 }
 
 func NewTaskHandler(deps TaskHandlerDeps) *TaskHandler {
@@ -91,30 +62,27 @@ func NewTaskHandler(deps TaskHandlerDeps) *TaskHandler {
 	}
 }
 
-func (h *TaskHandler) resolveTagID(w http.ResponseWriter, r *http.Request, userID uuid.UUID, tagID *uuid.UUID, tagName *string) (*uuid.UUID, bool) {
+func (h *TaskHandler) resolveTagID(ctx context.Context, userID uuid.UUID, tagID *uuid.UUID, tagName *string) (*uuid.UUID, error) {
 	if tagID != nil {
-		exists, err := h.tagRepo.Exists(r.Context(), *tagID, userID)
+		exists, err := h.tagRepo.Exists(ctx, *tagID, userID)
 		if err != nil {
-			serverError(w, r, err)
-			return nil, false
+			return nil, internalError(ctx, err)
 		}
 		if !exists {
-			notFound(w, r, "tag not found")
-			return nil, false
+			return nil, notFoundError(ctx, "tag not found")
 		}
-		return tagID, true
+		return tagID, nil
 	}
 
 	if tagName != nil && *tagName != "" {
-		tag, err := h.tagRepo.GetOrCreate(r.Context(), userID, *tagName)
+		tag, err := h.tagRepo.GetOrCreate(ctx, userID, *tagName)
 		if err != nil {
-			serverError(w, r, err)
-			return nil, false
+			return nil, internalError(ctx, err)
 		}
-		return &tag.ID, true
+		return &tag.ID, nil
 	}
 
-	return nil, true
+	return nil, nil
 }
 
 func (h *TaskHandler) broadcastTask(ctx context.Context, userID, workspaceID uuid.UUID, eventType ws.EventType, task models.Task) {
@@ -157,427 +125,297 @@ func (h *TaskHandler) broadcastTask(ctx context.Context, userID, workspaceID uui
 	h.hub.Broadcast(userID, ws.Event{Type: eventType, WorkspaceID: &workspaceID, Data: taskWithTag})
 }
 
-// parseTaskContext resolves the workspace like requireWorkspace (including
-// the guest role on {taskId} when present), then checks that the
-// {columnId} column belongs to it.
-func (h *TaskHandler) parseTaskContext(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, uuid.UUID, permissions.Access, bool) {
-	userID, workspaceID, access, ok := requireWorkspace(w, r, h.role)
-	if !ok {
-		return uuid.Nil, uuid.Nil, uuid.Nil, access, false
+// requireColumn resolves the workspace like requireWorkspace (including the
+// guest role on taskID unless it is uuid.Nil), then checks that the column
+// belongs to it.
+func requireColumn(ctx context.Context, roleRepo *repository.RoleRepository, columnRepo *repository.ColumnRepository, in ColumnPath, taskID uuid.UUID) (permissions.Access, error) {
+	access, err := requireWorkspace(ctx, roleRepo, in.ID, taskID)
+	if err != nil {
+		return access, err
 	}
 
-	columnID, err := uuid.Parse(chi.URLParam(r, "columnId"))
+	colExists, err := columnRepo.Exists(ctx, in.ColumnID, in.ID)
 	if err != nil {
-		badRequest(w, r, "invalid columnId")
-		return uuid.Nil, uuid.Nil, uuid.Nil, access, false
-	}
-
-	colExists, err := h.columnRepo.Exists(r.Context(), columnID, workspaceID)
-	if err != nil {
-		serverError(w, r, err)
-		return uuid.Nil, uuid.Nil, uuid.Nil, access, false
+		return access, internalError(ctx, err)
 	}
 	if !colExists {
-		notFound(w, r, "column not found")
-		return uuid.Nil, uuid.Nil, uuid.Nil, access, false
+		return access, notFoundError(ctx, "column not found")
 	}
-
-	return userID, workspaceID, columnID, access, true
+	return access, nil
 }
 
-// requireTaskInColumn parses the {taskId} param and checks that the task
-// exists in the column. Writes a 400 or 404 and returns false otherwise.
-func (h *TaskHandler) requireTaskInColumn(w http.ResponseWriter, r *http.Request, columnID uuid.UUID) (uuid.UUID, bool) {
-	taskID, ok := parseUUIDParam(w, r, "taskId")
-	if !ok {
-		return uuid.Nil, false
-	}
-	exists, err := h.repo.Exists(r.Context(), taskID, columnID)
+// requireTaskInColumn checks that the task exists in the column. Answers a
+// 404 otherwise.
+func requireTaskInColumn(ctx context.Context, taskRepo *repository.TaskRepository, in TaskPath) error {
+	exists, err := taskRepo.Exists(ctx, in.TaskID, in.ColumnID)
 	if err != nil {
-		serverError(w, r, err)
-		return uuid.Nil, false
+		return internalError(ctx, err)
 	}
 	if !exists {
-		notFound(w, r, "task not found")
-		return uuid.Nil, false
+		return notFoundError(ctx, "task not found")
 	}
-	return taskID, true
+	return nil
 }
 
-// requireTaskAccess checks that the caller sees the {taskId} task: every
-// task for a member with access to the workspace, only the tasks shared
-// with them for a guest. Writes a 404 and returns false otherwise.
-func requireTaskAccess(w http.ResponseWriter, r *http.Request, access permissions.Access) bool {
+// requireTaskAccess checks that the caller sees the task: every task for a
+// member with access to the workspace, only the tasks shared with them for
+// a guest. Answers a 404 otherwise.
+func requireTaskAccess(ctx context.Context, access permissions.Access) error {
 	if !permissions.CanViewTask(access) {
-		notFound(w, r, "task not found")
-		return false
+		return notFoundError(ctx, "task not found")
 	}
-	return true
+	return nil
 }
 
-// Create godoc
-// @Summary Create a task
-// @Tags task
-// @Accept json
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param body body createTaskBody true "Task to create"
-// @Success 201 {object} utils.CreateResponse
-// @Failure 400 {object} BadRequestResponse "invalid id | invalid columnId | could not read body | could not decode body | errors: {field: message} (validation)"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "organisation owner or admin required"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found | tag not found"
-// @Failure 415 {object} UnsupportedMediaTypeResponse
-// @Failure 422 {object} ErrorResponse "invalid status"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId}/tasks [post]
-func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, columnID, access, ok := h.parseTaskContext(w, r)
-	if !ok {
-		return
+type CreateTaskInput struct {
+	ColumnPath
+	Body struct {
+		Name        string     `json:"name" minLength:"1" maxLength:"200"`
+		Description *string    `json:"description,omitempty" maxLength:"5000"`
+		TagID       *uuid.UUID `json:"tag_id,omitempty"`
+		TagName     *string    `json:"tag_name,omitempty" maxLength:"50"`
+		Status      *string    `json:"status,omitempty" doc:"'À faire', 'En cours' or 'Terminé'; an empty string is ignored"`
 	}
+}
 
-	if !requirePermission(w, r, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired) {
-		return
-	}
+func (h *TaskHandler) Create(ctx context.Context, in *CreateTaskInput) (*CreatedOutput, error) {
+	userID := userIDFromContext(ctx)
 
-	body, ok := utils.DecodeAndValidate[createTaskBody]("TaskHandler.Create", w, r)
-	if !ok {
-		return
-	}
-	if !validateStatus(w, r, body.Status) {
-		return
-	}
-
-	tagID, ok := h.resolveTagID(w, r, userID, body.TagID, body.TagName)
-	if !ok {
-		return
-	}
-
-	task, err := h.repo.Create(r.Context(), body.Name, body.Description, columnID, tagID, body.Status, userID)
+	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, uuid.Nil)
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return nil, err
 	}
-	h.broadcastTask(r.Context(), userID, workspaceID, ws.TaskCreated, task)
-	utils.RespondCreated(w, &task.ID)
+
+	if err := requirePermission(ctx, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired); err != nil {
+		return nil, err
+	}
+
+	if err := validateStatus(ctx, in.Body.Status); err != nil {
+		return nil, err
+	}
+
+	tagID, err := h.resolveTagID(ctx, userID, in.Body.TagID, in.Body.TagName)
+	if err != nil {
+		return nil, err
+	}
+
+	task, err := h.repo.Create(ctx, in.Body.Name, in.Body.Description, in.ColumnID, tagID, in.Body.Status, userID)
+	if err != nil {
+		return nil, internalError(ctx, err)
+	}
+	h.broadcastTask(ctx, userID, in.ID, ws.TaskCreated, task)
+	return created(task.ID), nil
 }
 
-// Update godoc
-// @Summary Update or move a task
-// @Description Requires edit access on the workspace. A guest invited with 'edit' on the task may only change its description.
-// @Tags task
-// @Accept json
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param taskId path string true "Task ID"
-// @Param body body updateTaskBody true "Fields to update"
-// @Success 200 {object} utils.UpdateResponse
-// @Failure 400 {object} BadRequestResponse "invalid id | invalid columnId | invalid taskId | could not read body | could not decode body | errors: {field: message} (validation)"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "edit access required | guests can only edit the description"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found | task not found | target column not found in this workspace | tag not found"
-// @Failure 415 {object} UnsupportedMediaTypeResponse
-// @Failure 422 {object} ErrorResponse "invalid status"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId}/tasks/{taskId} [patch]
-func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, columnID, access, ok := h.parseTaskContext(w, r)
-	if !ok {
-		return
+type UpdateTaskInput struct {
+	TaskPath
+	Body struct {
+		Name           *string    `json:"name,omitempty" minLength:"1" maxLength:"200"`
+		Description    *string    `json:"description,omitempty" maxLength:"5000"`
+		TagID          *uuid.UUID `json:"tag_id,omitempty"`
+		TagName        *string    `json:"tag_name,omitempty" maxLength:"50"`
+		Status         *string    `json:"status,omitempty" doc:"'À faire', 'En cours' or 'Terminé'; an empty string is ignored"`
+		Position       *int       `json:"position,omitempty" minimum:"0" maximum:"2147483647"`
+		TargetColumnID *uuid.UUID `json:"targetColumnId,omitempty"`
+	}
+}
+
+func (h *TaskHandler) Update(ctx context.Context, in *UpdateTaskInput) (*UpdatedOutput, error) {
+	userID := userIDFromContext(ctx)
+	body := in.Body
+
+	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, in.TaskID)
+	if err != nil {
+		return nil, err
 	}
 
-	taskID, ok := parseUUIDParam(w, r, "taskId")
-	if !ok {
-		return
+	if err := requireTaskAccess(ctx, access); err != nil {
+		return nil, err
 	}
-
-	if !requireTaskAccess(w, r, access) ||
-		!requirePermission(w, r, permissions.CanEditTaskDescription(access), errEditAccessRequired) {
-		return
-	}
-
-	body, ok := utils.DecodeAndValidate[updateTaskBody]("TaskHandler.Update", w, r)
-	if !ok {
-		return
+	if err := requirePermission(ctx, permissions.CanEditTaskDescription(access), errEditAccessRequired); err != nil {
+		return nil, err
 	}
 
 	onlyDescription := body.Name == nil && body.TagID == nil && body.TagName == nil && body.Status == nil &&
 		body.Position == nil && body.TargetColumnID == nil
-	if !requirePermission(w, r, permissions.CanEditContent(access) || onlyDescription, errGuestDescriptionOnly) {
-		return
+	if err := requirePermission(ctx, permissions.CanEditContent(access) || onlyDescription, errGuestDescriptionOnly); err != nil {
+		return nil, err
 	}
 
-	if !validateStatus(w, r, body.Status) {
-		return
+	if err := validateStatus(ctx, body.Status); err != nil {
+		return nil, err
 	}
 
-	if body.TargetColumnID != nil && !h.validateTargetColumn(w, r, workspaceID, *body.TargetColumnID) {
-		return
+	if body.TargetColumnID != nil {
+		if err := h.requireTargetColumn(ctx, in.ID, *body.TargetColumnID); err != nil {
+			return nil, err
+		}
 	}
 
-	tagID, ok := h.resolveTagID(w, r, userID, body.TagID, body.TagName)
-	if !ok {
-		return
+	tagID, err := h.resolveTagID(ctx, userID, body.TagID, body.TagName)
+	if err != nil {
+		return nil, err
 	}
 
-	task, err := h.repo.Update(r.Context(), repository.TaskUpdate{
-		ID:          taskID,
-		ColumnID:    columnID,
+	task, err := h.repo.Update(ctx, repository.TaskUpdate{
+		ID:          in.TaskID,
+		ColumnID:    in.ColumnID,
 		Name:        body.Name,
 		Description: body.Description,
 		TagID:       tagID,
 		Status:      body.Status,
 		ActorID:     userID,
 	})
-	if handleRepoError(w, r, err, "task not found") {
-		return
+	if err != nil {
+		return nil, repoError(ctx, err, "task not found")
 	}
 
 	if body.Position != nil || body.TargetColumnID != nil {
-		task, err = h.repo.Reorder(r.Context(), taskID, columnID, body.Position, body.TargetColumnID, userID)
-		if handleRepoError(w, r, err, "task not found") {
-			return
+		task, err = h.repo.Reorder(ctx, in.TaskID, in.ColumnID, body.Position, body.TargetColumnID, userID)
+		if err != nil {
+			return nil, repoError(ctx, err, "task not found")
 		}
 	}
 
-	h.broadcastTask(r.Context(), userID, workspaceID, ws.TaskUpdated, task)
-	utils.RespondUpdated(w)
+	h.broadcastTask(ctx, userID, in.ID, ws.TaskUpdated, task)
+	return updated(), nil
 }
 
-// validateTargetColumn checks that the destination column of a move exists
-// in the workspace. Writes a 404 and returns false otherwise.
-func (h *TaskHandler) validateTargetColumn(w http.ResponseWriter, r *http.Request, workspaceID, targetColumnID uuid.UUID) bool {
-	colExists, err := h.columnRepo.Exists(r.Context(), targetColumnID, workspaceID)
+// requireTargetColumn checks that the destination column of a move exists
+// in the workspace. Answers a 404 otherwise.
+func (h *TaskHandler) requireTargetColumn(ctx context.Context, workspaceID, targetColumnID uuid.UUID) error {
+	colExists, err := h.columnRepo.Exists(ctx, targetColumnID, workspaceID)
 	if err != nil {
-		serverError(w, r, err)
-		return false
+		return internalError(ctx, err)
 	}
 	if !colExists {
-		notFound(w, r, "target column not found in this workspace")
-		return false
+		return notFoundError(ctx, "target column not found in this workspace")
 	}
-
-	return true
+	return nil
 }
 
-// Delete godoc
-// @Summary Delete a task
-// @Description Soft-deletes a task.
-// @Tags task
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param taskId path string true "Task ID"
-// @Success 204 "No Content"
-// @Failure 400 {object} ErrorResponse "invalid id | invalid columnId | invalid taskId"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "organisation owner or admin required"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found | task not found"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId}/tasks/{taskId} [delete]
-func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, columnID, access, ok := h.parseTaskContext(w, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := parseUUIDParam(w, r, "taskId")
-	if !ok {
-		return
-	}
-
-	if !requireTaskAccess(w, r, access) ||
-		!requirePermission(w, r, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired) {
-		return
-	}
-
-	task, err := h.repo.SoftDelete(r.Context(), taskID, columnID, userID)
-	if handleRepoError(w, r, err, "task not found") {
-		return
-	}
-
-	h.broadcastTask(r.Context(), userID, workspaceID, ws.TaskDeleted, task)
-
-	utils.RespondDeleted(w)
+type DeleteTaskInput struct {
+	TaskPath
 }
 
-// Assignees godoc
-// @Summary List a task's assignees
-// @Description Members assigned to the task, followed by the guests who accepted an invitation on it (is_guest).
-// @Tags task
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param taskId path string true "Task ID"
-// @Success 200 {array} models.TaskAssignee
-// @Failure 400 {object} ErrorResponse "invalid id | invalid columnId | invalid taskId"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found | task not found"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId}/tasks/{taskId}/assignees [get]
-func (h *TaskHandler) Assignees(w http.ResponseWriter, r *http.Request) {
-	_, _, columnID, access, ok := h.parseTaskContext(w, r)
-	if !ok {
-		return
-	}
+func (h *TaskHandler) Delete(ctx context.Context, in *DeleteTaskInput) (*struct{}, error) {
+	userID := userIDFromContext(ctx)
 
-	taskID, ok := h.requireTaskInColumn(w, r, columnID)
-	if !ok {
-		return
-	}
-
-	if !requireTaskAccess(w, r, access) {
-		return
-	}
-
-	assignees, err := h.taskAssignee.ListForTask(r.Context(), taskID)
+	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, in.TaskID)
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return nil, err
 	}
 
-	utils.RespondJSON(w, http.StatusOK, assignees)
+	if err := requireTaskAccess(ctx, access); err != nil {
+		return nil, err
+	}
+	if err := requirePermission(ctx, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired); err != nil {
+		return nil, err
+	}
+
+	task, err := h.repo.SoftDelete(ctx, in.TaskID, in.ColumnID, userID)
+	if err != nil {
+		return nil, repoError(ctx, err, "task not found")
+	}
+
+	h.broadcastTask(ctx, userID, in.ID, ws.TaskDeleted, task)
+	return nil, nil
 }
 
-// Assign godoc
-// @Summary Assign a member to a task
-// @Description Shows the member as working on the task. An assignment grants no access and changes no role. The member must have access to the workspace. Requires edit access on the workspace.
-// @Tags task
-// @Accept json
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param taskId path string true "Task ID"
-// @Param body body assignTaskBody true "Member to assign"
-// @Success 204 "No Content"
-// @Failure 400 {object} BadRequestResponse "invalid id | invalid columnId | invalid taskId | could not read body | could not decode body | errors: {field: message} (validation)"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "edit access required"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found | task not found | member not found in this workspace"
-// @Failure 415 {object} UnsupportedMediaTypeResponse
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId}/tasks/{taskId}/assignees [post]
-func (h *TaskHandler) Assign(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, columnID, access, ok := h.parseTaskContext(w, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := h.requireTaskInColumn(w, r, columnID)
-	if !ok {
-		return
-	}
-
-	if !requireTaskAccess(w, r, access) ||
-		!requirePermission(w, r, permissions.CanAssign(access), errEditAccessRequired) {
-		return
-	}
-
-	body, ok := utils.DecodeAndValidate[assignTaskBody]("TaskHandler.Assign", w, r)
-	if !ok {
-		return
-	}
-
-	memberAccess, err := h.role.ResolveAccess(r.Context(), workspaceID, uuid.Nil, body.MemberID)
+// requireTask resolves the task like requireColumn, then checks that it
+// exists in the column and that the caller sees it.
+func (h *TaskHandler) requireTask(ctx context.Context, in TaskPath) (permissions.Access, error) {
+	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, in.TaskID)
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return access, err
+	}
+	if err := requireTaskInColumn(ctx, h.repo, in); err != nil {
+		return access, err
+	}
+	return access, requireTaskAccess(ctx, access)
+}
+
+type TaskAssigneesInput struct {
+	TaskPath
+}
+
+func (h *TaskHandler) Assignees(ctx context.Context, in *TaskAssigneesInput) (*ListOutput[models.TaskAssignee], error) {
+	if _, err := h.requireTask(ctx, in.TaskPath); err != nil {
+		return nil, err
+	}
+
+	assignees, err := h.taskAssignee.ListForTask(ctx, in.TaskID)
+	if err != nil {
+		return nil, internalError(ctx, err)
+	}
+	return list(assignees), nil
+}
+
+type AssignTaskInput struct {
+	TaskPath
+	Body struct {
+		MemberID uuid.UUID `json:"member_id"`
+	}
+}
+
+func (h *TaskHandler) Assign(ctx context.Context, in *AssignTaskInput) (*struct{}, error) {
+	access, err := h.requireTask(ctx, in.TaskPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := requirePermission(ctx, permissions.CanAssign(access), errEditAccessRequired); err != nil {
+		return nil, err
+	}
+
+	memberAccess, err := h.role.ResolveAccess(ctx, in.ID, uuid.Nil, in.Body.MemberID)
+	if err != nil {
+		return nil, internalError(ctx, err)
 	}
 	if !permissions.CanViewWorkspace(memberAccess) {
-		notFound(w, r, "member not found in this workspace")
-		return
+		return nil, notFoundError(ctx, "member not found in this workspace")
 	}
 
-	if err := h.taskAssignee.Assign(r.Context(), taskID, body.MemberID, userID); err != nil {
-		serverError(w, r, err)
-		return
+	if err := h.taskAssignee.Assign(ctx, in.TaskID, in.Body.MemberID, userIDFromContext(ctx)); err != nil {
+		return nil, internalError(ctx, err)
 	}
-
-	utils.RespondDeleted(w)
+	return nil, nil
 }
 
-// Unassign godoc
-// @Summary Unassign a member from a task
-// @Tags task
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param taskId path string true "Task ID"
-// @Param memberId path string true "Member ID"
-// @Success 204 "No Content"
-// @Failure 400 {object} ErrorResponse "invalid id | invalid columnId | invalid taskId | invalid memberId"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "edit access required"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found | task not found"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId}/tasks/{taskId}/assignees/{memberId} [delete]
-func (h *TaskHandler) Unassign(w http.ResponseWriter, r *http.Request) {
-	_, _, columnID, access, ok := h.parseTaskContext(w, r)
-	if !ok {
-		return
-	}
-
-	taskID, ok := h.requireTaskInColumn(w, r, columnID)
-	if !ok {
-		return
-	}
-
-	if !requireTaskAccess(w, r, access) ||
-		!requirePermission(w, r, permissions.CanAssign(access), errEditAccessRequired) {
-		return
-	}
-
-	memberID, ok := parseUUIDParam(w, r, "memberId")
-	if !ok {
-		return
-	}
-
-	if err := h.taskAssignee.Unassign(r.Context(), taskID, memberID); err != nil {
-		serverError(w, r, err)
-		return
-	}
-
-	utils.RespondDeleted(w)
+type UnassignTaskInput struct {
+	TaskPath
+	MemberID uuid.UUID `path:"memberId" doc:"Member ID"`
 }
 
-// Roles godoc
-// @Summary List the caller's resolved role for every task in a workspace
-// @Description Lists the tasks the caller sees, with their role on each: every task with the same role for a member ('edit' if they may modify tasks), only the tasks shared with them for a guest, with their guest role ('edit' then only allows changing the description).
-// @Tags task
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Success 200 {array} models.TaskRole
-// @Failure 400 {object} ErrorResponse "invalid id"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 404 {object} ErrorResponse "workspace not found"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/tasks/roles [get]
-func (h *TaskHandler) Roles(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, access, ok := requireWorkspace(w, r, h.role)
-	if !ok {
-		return
-	}
-
-	roles, err := h.role.ListTaskRoles(r.Context(), workspaceID, userID, access)
+func (h *TaskHandler) Unassign(ctx context.Context, in *UnassignTaskInput) (*struct{}, error) {
+	access, err := h.requireTask(ctx, in.TaskPath)
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return nil, err
 	}
 
-	utils.RespondJSON(w, http.StatusOK, roles)
+	if err := requirePermission(ctx, permissions.CanAssign(access), errEditAccessRequired); err != nil {
+		return nil, err
+	}
+
+	if err := h.taskAssignee.Unassign(ctx, in.TaskID, in.MemberID); err != nil {
+		return nil, internalError(ctx, err)
+	}
+	return nil, nil
+}
+
+type TaskRolesInput struct {
+	WorkspacePath
+}
+
+func (h *TaskHandler) Roles(ctx context.Context, in *TaskRolesInput) (*ListOutput[models.TaskRole], error) {
+	access, err := requireWorkspace(ctx, h.role, in.ID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+
+	roles, err := h.role.ListTaskRoles(ctx, in.ID, userIDFromContext(ctx), access)
+	if err != nil {
+		return nil, internalError(ctx, err)
+	}
+	return list(roles), nil
 }

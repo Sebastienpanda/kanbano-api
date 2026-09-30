@@ -3,7 +3,6 @@ package routes
 import (
 	"kanbano-api/internal/brevo"
 	"kanbano-api/internal/handler"
-	"kanbano-api/internal/middleware"
 	"kanbano-api/internal/repository"
 	"kanbano-api/internal/storage"
 	"kanbano-api/internal/ws"
@@ -106,26 +105,17 @@ func RegisterRoutes(r *chi.Mux, pool *pgxpool.Pool, store *storage.Client) {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/ws", h.ws.Serve)
-		SwaggerRoutes(r)
 
-		r.Group(func(r chi.Router) {
-			r.Use(middleware.AuthRequired)
-
-			Workspaces(r, Handlers{
-				Workspace:    h.workspace,
-				Column:       h.column,
-				Task:         h.task,
-				TaskGuest:    h.taskGuest,
-				Organisation: h.organisation,
-				Role:         h.role,
-			})
-			TagsRoutes(r, h.tag)
-			UsersRoutes(r, h.user)
-			OrganisationRoutes(r, h.organisation)
-			RoleRoutes(r, h.role)
-			TaskGuestRoutes(r, h.taskGuest)
-			LogRoutes(r, h.log)
-		})
+		api := newProtectedGroup(newHumaAPI(r))
+		WorkspaceRoutes(api, h.workspace)
+		ColumnRoutes(api, h.column)
+		TaskRoutes(api, h.task)
+		TaskGuestRoutes(api, h.taskGuest)
+		RoleRoutes(api, h.role)
+		TagsRoutes(api, h.tag)
+		UsersRoutes(api, h.user)
+		OrganisationRoutes(api, h.organisation)
+		LogRoutes(api, h.log)
 	})
 
 	HealthRoutes(r)
