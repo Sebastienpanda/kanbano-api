@@ -16,12 +16,6 @@ migrate-create:
 install-hooks:
 	git config core.hooksPath .githooks
 
-test:
-	go test ./...
-
-test-integration:
-	go test -tags=integration ./...
-
 routes:
 	@go run ./cmd/routes
 
