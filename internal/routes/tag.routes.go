@@ -36,4 +36,15 @@ func TagsRoutes(api huma.API, h *handler.TagHandler) {
 		Tags:        tags,
 		Errors:      []int{http.StatusNotFound, http.StatusConflict},
 	}, h.Update)
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "delete-tag",
+		Method:        http.MethodDelete,
+		Path:          "/tags/{id}",
+		Summary:       "Delete a tag",
+		Description:   "Deletes the tag for good. The tasks carrying it lose it and keep their place.",
+		Tags:          tags,
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusNotFound},
+	}, h.Delete)
 }

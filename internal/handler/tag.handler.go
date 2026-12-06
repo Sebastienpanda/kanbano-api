@@ -67,3 +67,14 @@ func (h *TagHandler) Update(ctx context.Context, in *UpdateTagInput) (*UpdatedOu
 	}
 	return updated(), nil
 }
+
+type DeleteTagInput struct {
+	ID uuid.UUID `path:"id" doc:"Tag ID"`
+}
+
+func (h *TagHandler) Delete(ctx context.Context, in *DeleteTagInput) (*struct{}, error) {
+	if err := h.repo.Delete(ctx, in.ID, userIDFromContext(ctx)); err != nil {
+		return nil, repoError(ctx, err, "tag not found")
+	}
+	return nil, nil
+}

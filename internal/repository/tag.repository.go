@@ -79,6 +79,24 @@ func (r *TagRepository) Update(ctx context.Context, id, userID uuid.UUID, name, 
 	return tag, tagNameTaken(err)
 }
 
+// Delete removes the user's tag. The tasks carrying it lose it
+// (tasks_tag_id_fkey ON DELETE SET NULL) and keep their place.
+func (r *TagRepository) Delete(ctx context.Context, id, userID uuid.UUID) error {
+	res, err := r.db.Exec(ctx, `
+		DELETE FROM tags
+		WHERE id = $1 AND created_by = $2
+		`,
+		id,
+		userID)
+	if err != nil {
+		return err
+	}
+	if res.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
 // GetOrCreate returns the user's tag of that name, case and surrounding
 // spaces ignored, creating it when there is none.
 func (r *TagRepository) GetOrCreate(ctx context.Context, userID uuid.UUID, name string) (models.Tag, error) {
