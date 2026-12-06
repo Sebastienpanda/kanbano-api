@@ -2,12 +2,28 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"kanbano-api/internal/models"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrTagNameTaken means the user already has a tag of that name, case and
+// surrounding spaces ignored.
+var ErrTagNameTaken = errors.New("tag: name already taken")
+
+// tagNameTaken maps the unique violation of tags_created_by_name_unique to
+// ErrTagNameTaken.
+func tagNameTaken(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return ErrTagNameTaken
+	}
+	return err
+}
 
 type TagRepository struct {
 	db *pgxpool.Pool
@@ -35,20 +51,21 @@ func (r *TagRepository) List(ctx context.Context, userID uuid.UUID, limit, offse
 }
 
 func (r *TagRepository) Create(ctx context.Context, name string, color *string, userID uuid.UUID) (models.Tag, error) {
-	return queryStruct[models.Tag](ctx, r.db, `
+	tag, err := queryStruct[models.Tag](ctx, r.db, `
 		INSERT INTO tags (name, color, created_by)
-		VALUES ($1, $2, $3)
+		VALUES (btrim($1), $2, $3)
 		RETURNING id, name, color, created_by, updated_by, deleted_by, created_at, updated_at
 		`,
 		name,
 		color,
 		userID)
+	return tag, tagNameTaken(err)
 }
 
 func (r *TagRepository) Update(ctx context.Context, id, userID uuid.UUID, name, color *string) (models.Tag, error) {
-	return queryStruct[models.Tag](ctx, r.db, `
+	tag, err := queryStruct[models.Tag](ctx, r.db, `
 		UPDATE tags
-		SET name       = COALESCE($1, name),
+		SET name       = COALESCE(btrim($1), name),
 		    color      = COALESCE($2, color),
 		    updated_by = $4,
 		    updated_at = NOW()
@@ -59,14 +76,17 @@ func (r *TagRepository) Update(ctx context.Context, id, userID uuid.UUID, name, 
 		color,
 		id,
 		userID)
+	return tag, tagNameTaken(err)
 }
 
+// GetOrCreate returns the user's tag of that name, case and surrounding
+// spaces ignored, creating it when there is none.
 func (r *TagRepository) GetOrCreate(ctx context.Context, userID uuid.UUID, name string) (models.Tag, error) {
 	return queryStruct[models.Tag](ctx, r.db, `
 		INSERT INTO tags (name, created_by)
-		VALUES ($1, $2)
-		ON CONFLICT (created_by, name)
-		    DO UPDATE SET name = EXCLUDED.name
+		VALUES (btrim($1), $2)
+		ON CONFLICT (created_by, lower(btrim(name)))
+		    DO UPDATE SET name = tags.name
 		RETURNING id, name, color, created_by, updated_by, deleted_by, created_at, updated_at
 		`,
 		name,

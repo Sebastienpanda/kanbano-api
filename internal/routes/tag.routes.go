@@ -25,6 +25,7 @@ func TagsRoutes(api huma.API, h *handler.TagHandler) {
 		Summary:       "Create a tag",
 		Tags:          tags,
 		DefaultStatus: http.StatusCreated,
+		Errors:        []int{http.StatusConflict},
 	}, h.Create)
 
 	huma.Register(api, huma.Operation{
@@ -33,6 +34,6 @@ func TagsRoutes(api huma.API, h *handler.TagHandler) {
 		Path:        "/tags/{id}",
 		Summary:     "Update a tag",
 		Tags:        tags,
-		Errors:      []int{http.StatusNotFound},
+		Errors:      []int{http.StatusNotFound, http.StatusConflict},
 	}, h.Update)
 }

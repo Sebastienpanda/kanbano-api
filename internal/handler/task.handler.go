@@ -9,6 +9,7 @@ import (
 	"kanbano-api/internal/storage"
 	"kanbano-api/internal/ws"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -74,7 +75,7 @@ func (h *TaskHandler) resolveTagID(ctx context.Context, userID uuid.UUID, tagID 
 		return tagID, nil
 	}
 
-	if tagName != nil && *tagName != "" {
+	if tagName != nil && strings.TrimSpace(*tagName) != "" {
 		tag, err := h.tagRepo.GetOrCreate(ctx, userID, *tagName)
 		if err != nil {
 			return nil, internalError(ctx, err)
