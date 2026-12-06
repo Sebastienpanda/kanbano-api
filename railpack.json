@@ -3,7 +3,7 @@
   "steps": {
     "install-migrate": {
       "commands": [
-        "GOBIN=/app/bin go install -tags 'pgx5' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.1"
+        "GOBIN=/app/bin go install -tags 'pgx5' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1"
       ]
     }
   },
