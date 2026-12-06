@@ -17,7 +17,9 @@ func NewLogRepository(db *pgxpool.Pool) *LogRepository {
 	return &LogRepository{db: db}
 }
 
-func (r *LogRepository) List(ctx context.Context, level *string, limit, offset int) ([]models.Log, error) {
+// List returns the logs, newest first, filtered by level and by search
+// (case-insensitive, in message and source) when given.
+func (r *LogRepository) List(ctx context.Context, level, search *string, limit, offset int) ([]models.Log, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT
 			id,
@@ -30,10 +32,14 @@ func (r *LogRepository) List(ctx context.Context, level *string, limit, offset i
 			created_at
 		FROM logs
 		WHERE ($1::text IS NULL OR level = $1)
+		  AND ($2::text IS NULL
+		       OR message ILIKE '%' || $2 || '%'
+		       OR source ILIKE '%' || $2 || '%')
 		ORDER BY created_at DESC
-		LIMIT $2 OFFSET $3
+		LIMIT $3 OFFSET $4
 		`,
 		level,
+		search,
 		limit,
 		offset)
 	if err != nil {
