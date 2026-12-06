@@ -224,32 +224,8 @@ func (h *TaskHandler) Update(ctx context.Context, in *UpdateTaskInput) (*Updated
 	userID := userIDFromContext(ctx)
 	body := in.Body
 
-	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, in.TaskID)
-	if err != nil {
+	if err := h.checkUpdate(ctx, in); err != nil {
 		return nil, err
-	}
-
-	if err := requireTaskAccess(ctx, access); err != nil {
-		return nil, err
-	}
-	if err := requirePermission(ctx, permissions.CanEditTaskDescription(access), errEditAccessRequired); err != nil {
-		return nil, err
-	}
-
-	onlyDescription := body.Name == nil && body.TagID == nil && body.TagName == nil && body.Status == nil &&
-		body.Position == nil && body.TargetColumnID == nil
-	if err := requirePermission(ctx, permissions.CanEditContent(access) || onlyDescription, errGuestDescriptionOnly); err != nil {
-		return nil, err
-	}
-
-	if err := validateStatus(ctx, body.Status); err != nil {
-		return nil, err
-	}
-
-	if body.TargetColumnID != nil {
-		if err := h.requireTargetColumn(ctx, in.ID, *body.TargetColumnID); err != nil {
-			return nil, err
-		}
 	}
 
 	tagID, err := h.resolveTagID(ctx, userID, body.TagID, body.TagName)
@@ -279,6 +255,40 @@ func (h *TaskHandler) Update(ctx context.Context, in *UpdateTaskInput) (*Updated
 
 	h.broadcastTask(ctx, userID, in.ID, ws.TaskUpdated, task)
 	return updated(), nil
+}
+
+// checkUpdate checks that the caller may apply the update and that its body
+// is valid: a guest with edit access may only change the description, and a
+// move must target a column of the same workspace.
+func (h *TaskHandler) checkUpdate(ctx context.Context, in *UpdateTaskInput) error {
+	body := in.Body
+
+	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, in.TaskID)
+	if err != nil {
+		return err
+	}
+
+	if err := requireTaskAccess(ctx, access); err != nil {
+		return err
+	}
+	if err := requirePermission(ctx, permissions.CanEditTaskDescription(access), errEditAccessRequired); err != nil {
+		return err
+	}
+
+	onlyDescription := body.Name == nil && body.TagID == nil && body.TagName == nil && body.Status == nil &&
+		body.Position == nil && body.TargetColumnID == nil
+	if err := requirePermission(ctx, permissions.CanEditContent(access) || onlyDescription, errGuestDescriptionOnly); err != nil {
+		return err
+	}
+
+	if err := validateStatus(ctx, body.Status); err != nil {
+		return err
+	}
+
+	if body.TargetColumnID != nil {
+		return h.requireTargetColumn(ctx, in.ID, *body.TargetColumnID)
+	}
+	return nil
 }
 
 // requireTargetColumn checks that the destination column of a move exists
