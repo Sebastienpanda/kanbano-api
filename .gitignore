@@ -11,3 +11,5 @@ internal/handler/*_test.go
 internal/routes/*_test.go
 internal/permissions/*_test.go
 internal/db/migrations/migrations.go
+# Spec générée par make openapi (cmd/openapi), lue par Orval côté front.
+openapi.json

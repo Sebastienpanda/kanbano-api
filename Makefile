@@ -19,6 +19,10 @@ install-hooks:
 routes:
 	@go run ./cmd/routes
 
+# Spec OpenAPI dans openapi.json, pour la génération des types du front (Orval).
+openapi:
+	@go run ./cmd/openapi
+
 # Scaffold de fichiers avec le bon package.
 #   make scaffold name=toto
 #     -> internal/handler/toto.handler.go       (package handler)
@@ -32,4 +36,4 @@ BASH ?= C:/Program Files/Git/bin/bash.exe
 scaffold:
 	@"$(BASH)" scripts/scaffold.sh "$(name)" "$(layers)"
 
-.PHONY: migrate-up migrate-down migrate-status migrate-create install-hooks scaffold routes
+.PHONY: migrate-up migrate-down migrate-status migrate-create install-hooks scaffold routes openapi
