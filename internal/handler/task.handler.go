@@ -216,8 +216,8 @@ type UpdateTaskInput struct {
 		TagID          *uuid.UUID `json:"tag_id,omitempty"`
 		TagName        *string    `json:"tag_name,omitempty" maxLength:"50"`
 		Status         *string    `json:"status,omitempty" doc:"'À faire', 'En cours' or 'Terminé'; an empty string is ignored"`
-		Position       *int       `json:"position,omitempty" minimum:"0" maximum:"2147483647"`
-		TargetColumnID *uuid.UUID `json:"targetColumnId,omitempty"`
+		Position       *int       `json:"position,omitempty" minimum:"0" maximum:"2147483647" doc:"Moves the task; the order chosen is kept, only a new or modified task goes first"`
+		TargetColumnID *uuid.UUID `json:"targetColumnId,omitempty" doc:"Moves the task to this column, at position (last when absent)"`
 	}
 }
 
