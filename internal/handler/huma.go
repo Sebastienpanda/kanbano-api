@@ -59,7 +59,12 @@ type ListOutput[T any] struct {
 	Body []T
 }
 
+// list answers items, as [] rather than null when empty: the spec declares
+// arrays non-nullable (huma.DefaultArrayNullable in routes.newHumaAPI).
 func list[T any](items []T) *ListOutput[T] {
+	if items == nil {
+		items = []T{}
+	}
 	return &ListOutput[T]{Body: items}
 }
 

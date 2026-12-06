@@ -21,6 +21,10 @@ var errNUL = errors.New("NUL character not allowed")
 // is generated from the handlers' input and output types, and served with
 // its docs outside production: /api/v1/openapi.json, /api/v1/docs.
 func newHumaAPI(r chi.Router) huma.API {
+	// The handlers answer [] rather than null for an empty array (see
+	// handler.list), so the spec declares arrays non-nullable. A nil slice
+	// would still encode as null: initialise every slice sent in a response.
+	huma.DefaultArrayNullable = false
 	cfg := huma.DefaultConfig("Kanbano API", "1.0")
 	cfg.Info.Description = "REST API of the Kanbano kanban app. Errors are answered as " +
 		"application/problem+json: `detail` holds the message, `errors` the invalid fields."
