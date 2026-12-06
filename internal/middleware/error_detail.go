@@ -22,6 +22,9 @@ type ErrorDetail struct {
 	Line    int
 	Code    string
 	Context map[string]any
+	// UserID is set by AuthRequired: the user_id it puts in the context only
+	// reaches the handlers, not NewRequestLogger.
+	UserID string
 }
 
 // WithErrorDetail attaches an empty, mutable ErrorDetail to the request

@@ -73,6 +73,10 @@ func NewRequestLogger(logRepo *repository.LogRepository) func(http.Handler) http
 
 			next.ServeHTTP(ww, r)
 
+			if errDetail.UserID != "" {
+				r = r.WithContext(context.WithValue(r.Context(), UserIDKey, errDetail.UserID))
+			}
+
 			status := ww.Status()
 			if status == 0 {
 				status = http.StatusOK
