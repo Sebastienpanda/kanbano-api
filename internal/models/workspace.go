@@ -9,14 +9,14 @@ import (
 type Workspace struct {
 	ID             uuid.UUID  `json:"id"`
 	Name           string     `json:"name"`
-	Description    *string    `json:"description" extensions:"x-nullable"`
+	Description    *string    `json:"description"`
 	OrganisationID uuid.UUID  `json:"organisation_id"`
 	CreatedBy      uuid.UUID  `json:"created_by"`
-	UpdatedBy      *uuid.UUID `json:"updated_by" extensions:"x-nullable"`
-	DeletedBy      *uuid.UUID `json:"deleted_by" extensions:"x-nullable"`
+	UpdatedBy      *uuid.UUID `json:"updated_by"`
+	DeletedBy      *uuid.UUID `json:"deleted_by"`
 	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      *time.Time `json:"updated_at" extensions:"x-nullable"`
-	DeletedAt      *time.Time `json:"deleted_at" extensions:"x-nullable"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	DeletedAt      *time.Time `json:"deleted_at"`
 }
 
 type WorkspaceName struct {
@@ -27,16 +27,16 @@ type WorkspaceName struct {
 type WorkspaceSearchResult struct {
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
-	Description *string   `json:"description" extensions:"x-nullable"`
+	Description *string   `json:"description"`
 }
 
 type WorkspaceDetail struct {
 	ID             uuid.UUID         `json:"id"`
 	OrganisationID uuid.UUID         `json:"organisation_id"`
 	Name           string            `json:"name"`
-	Description    *string           `json:"description" extensions:"x-nullable"`
+	Description    *string           `json:"description"`
 	CreatedAt      time.Time         `json:"created_at"`
-	UpdatedAt      *time.Time        `json:"updated_at" extensions:"x-nullable"`
+	UpdatedAt      *time.Time        `json:"updated_at"`
 	Members        []WorkspaceMember `json:"members"`
 	Columns        []ColumnWithTasks `json:"columns"`
 }
@@ -46,12 +46,12 @@ type WorkspaceDetail struct {
 // workspace of the organisation, is never listed.
 type WorkspaceMember struct {
 	ID               uuid.UUID  `json:"id"`
-	Name             *string    `json:"name" extensions:"x-nullable"`
+	Name             *string    `json:"name"`
 	Email            string     `json:"email"`
 	AvatarVersion    *string    `json:"-"`
-	Avatar           *AvatarSet `json:"avatar" extensions:"x-nullable"`
-	Role             string     `json:"role" enums:"view,edit"`
-	OrganisationRole string     `json:"organisation_role" enums:"admin,member"`
+	Avatar           *AvatarSet `json:"avatar"`
+	Role             string     `json:"role" enum:"view,edit"`
+	OrganisationRole string     `json:"organisation_role" enum:"admin,member"`
 }
 
 type ColumnWithTasks struct {
@@ -60,21 +60,21 @@ type ColumnWithTasks struct {
 	Position  int           `json:"position"`
 	CreatedBy uuid.UUID     `json:"created_by"`
 	CreatedAt time.Time     `json:"created_at"`
-	UpdatedAt *time.Time    `json:"updated_at" extensions:"x-nullable"`
+	UpdatedAt *time.Time    `json:"updated_at"`
 	Tasks     []TaskWithTag `json:"tasks"`
 }
 
 type TaskWithTag struct {
 	ID            uuid.UUID          `json:"id"`
 	Name          string             `json:"name"`
-	Description   *string            `json:"description" extensions:"x-nullable"`
+	Description   *string            `json:"description"`
 	Position      int                `json:"position"`
 	ColumnID      uuid.UUID          `json:"column_id"`
-	TagID         *uuid.UUID         `json:"tag_id" extensions:"x-nullable"`
-	Status        *string            `json:"status" enums:"À faire,En cours,Terminé" extensions:"x-nullable"`
+	TagID         *uuid.UUID         `json:"tag_id"`
+	Status        *string            `json:"status" enum:"À faire,En cours,Terminé"`
 	CreatedBy     uuid.UUID          `json:"created_by"`
 	CreatedAt     time.Time          `json:"created_at"`
-	UpdatedAt     *time.Time         `json:"updated_at" extensions:"x-nullable"`
-	Tag           *TagName           `json:"tag" extensions:"x-nullable"`
+	UpdatedAt     *time.Time         `json:"updated_at"`
+	Tag           *TagName           `json:"tag"`
 	AssignedUsers []TaskAssignedUser `json:"assigned_users"`
 }

@@ -31,10 +31,24 @@ func (r *TaskRepository) Exists(ctx context.Context, taskID, columnID uuid.UUID)
 	return exists, err
 }
 
-func (r *TaskRepository) Create(ctx context.Context, name string, description *string, columnID uuid.UUID, tagID *uuid.UUID, status *string, createdBy uuid.UUID) (models.Task, error) {
+// get returns the task as stored, positions renumbered by the triggers
+// included: the RETURNING of the statement that fired them does not see
+// their changes.
+func (r *TaskRepository) get(ctx context.Context, id uuid.UUID) (models.Task, error) {
 	return queryStruct[models.Task](ctx, r.db, `
+		SELECT id, name, description, position, column_id, tag_id, status, created_by, updated_by, deleted_by, created_at, updated_at, deleted_at
+		FROM tasks
+		WHERE id = $1
+		`,
+		id)
+}
+
+// Create inserts the task, then the tasks_move_to_top_after_insert trigger
+// puts it first of its column.
+func (r *TaskRepository) Create(ctx context.Context, name string, description *string, columnID uuid.UUID, tagID *uuid.UUID, status *string, createdBy uuid.UUID) (models.Task, error) {
+	task, err := queryStruct[models.Task](ctx, r.db, `
 		INSERT INTO tasks (name, description, column_id, tag_id, status, position, created_by)
-		VALUES ($1, $2, $3, $4, COALESCE($5::task_status, 'À faire'), (SELECT COALESCE(MAX(position) + 1, 0) FROM tasks WHERE column_id = $3), $6)
+		VALUES ($1, $2, $3, $4, COALESCE($5::task_status, 'À faire'), -1, $6)
 		RETURNING id, name, description, position, column_id, tag_id, status, created_by, updated_by, deleted_by, created_at, updated_at, deleted_at
 		`,
 		name,
@@ -43,6 +57,10 @@ func (r *TaskRepository) Create(ctx context.Context, name string, description *s
 		tagID,
 		status,
 		createdBy)
+	if err != nil {
+		return models.Task{}, err
+	}
+	return r.get(ctx, task.ID)
 }
 
 type TaskUpdate struct {
@@ -55,15 +73,17 @@ type TaskUpdate struct {
 	ActorID     uuid.UUID
 }
 
+// Update changes the content of the task. Only a real change bumps its
+// updated_at (tasks_updated_at trigger), which puts it first of its column
+// (tasks_move_to_top_after_update trigger).
 func (r *TaskRepository) Update(ctx context.Context, update TaskUpdate) (models.Task, error) {
-	return queryStruct[models.Task](ctx, r.db, `
+	task, err := queryStruct[models.Task](ctx, r.db, `
 		UPDATE tasks
 		SET name        = COALESCE($1, name),
 		    description = COALESCE($2, description),
 		    tag_id      = COALESCE($3, tag_id),
 		    status      = COALESCE($4::task_status, status),
-		    updated_by  = $7,
-		    updated_at  = NOW()
+		    updated_by  = $7
 		WHERE id = $5 AND column_id = $6 AND deleted_at IS NULL
 		RETURNING id, name, description, position, column_id, tag_id, status, created_by, updated_by, deleted_by, created_at, updated_at, deleted_at
 		`,
@@ -74,22 +94,28 @@ func (r *TaskRepository) Update(ctx context.Context, update TaskUpdate) (models.
 		update.ID,
 		update.ColumnID,
 		update.ActorID)
+	if err != nil {
+		return models.Task{}, err
+	}
+	return r.get(ctx, task.ID)
 }
 
-func shiftPositions(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, delta int, where string, args []any, actorID uuid.UUID) error {
+// shiftPositions moves the other tasks aside. Their updated_at is kept: a
+// position change is not a change of the task.
+func shiftPositions(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, delta int, where string, args []any) error {
 	query := `
 		UPDATE tasks
-		SET position = position + $1, updated_by = $2, updated_at = NOW()
-		WHERE column_id = $3
+		SET position = position + $1
+		WHERE column_id = $2
 		  AND deleted_at IS NULL
 		  AND ` + where
-	fullArgs := append([]any{delta, actorID, columnID}, args...)
+	fullArgs := append([]any{delta, columnID}, args...)
 	_, err := tx.Exec(ctx, query, fullArgs...)
 	return err
 }
 
-func reorderAcrossColumns(ctx context.Context, tx pgx.Tx, oldColumnID, targetColumnID uuid.UUID, oldPosition int, position *int, actorID uuid.UUID) (int, error) {
-	if err := shiftPositions(ctx, tx, oldColumnID, -1, "position > $4", []any{oldPosition}, actorID); err != nil {
+func reorderAcrossColumns(ctx context.Context, tx pgx.Tx, oldColumnID, targetColumnID uuid.UUID, oldPosition int, position *int) (int, error) {
+	if err := shiftPositions(ctx, tx, oldColumnID, -1, "position > $3", []any{oldPosition}); err != nil {
 		return 0, err
 	}
 
@@ -108,24 +134,26 @@ func reorderAcrossColumns(ctx context.Context, tx pgx.Tx, oldColumnID, targetCol
 		}
 	}
 
-	if err := shiftPositions(ctx, tx, targetColumnID, 1, "position >= $4", []any{newPosition}, actorID); err != nil {
+	if err := shiftPositions(ctx, tx, targetColumnID, 1, "position >= $3", []any{newPosition}); err != nil {
 		return 0, err
 	}
 
 	return newPosition, nil
 }
 
-func reorderWithinColumn(ctx context.Context, tx pgx.Tx, id, columnID uuid.UUID, oldPosition, newPosition int, actorID uuid.UUID) error {
+func reorderWithinColumn(ctx context.Context, tx pgx.Tx, id, columnID uuid.UUID, oldPosition, newPosition int) error {
 	if newPosition == oldPosition {
 		return nil
 	}
 
 	if newPosition < oldPosition {
-		return shiftPositions(ctx, tx, columnID, 1, "id != $4 AND position >= $5 AND position < $6", []any{id, newPosition, oldPosition}, actorID)
+		return shiftPositions(ctx, tx, columnID, 1, "id != $3 AND position >= $4 AND position < $5", []any{id, newPosition, oldPosition})
 	}
-	return shiftPositions(ctx, tx, columnID, -1, "id != $4 AND position > $5 AND position <= $6", []any{id, oldPosition, newPosition}, actorID)
+	return shiftPositions(ctx, tx, columnID, -1, "id != $3 AND position > $4 AND position <= $5", []any{id, oldPosition, newPosition})
 }
 
+// Reorder moves the task to position (last when nil), in its column or in
+// newColumnID. The order chosen is kept: a move does not bump updated_at.
 func (r *TaskRepository) Reorder(ctx context.Context, id, columnID uuid.UUID, position *int, newColumnID *uuid.UUID, actorID uuid.UUID) (models.Task, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -153,7 +181,7 @@ func (r *TaskRepository) Reorder(ctx context.Context, id, columnID uuid.UUID, po
 
 	var newPosition int
 	if targetColumnID != columnID {
-		newPosition, err = reorderAcrossColumns(ctx, tx, columnID, targetColumnID, oldPosition, position, actorID)
+		newPosition, err = reorderAcrossColumns(ctx, tx, columnID, targetColumnID, oldPosition, position)
 		if err != nil {
 			return models.Task{}, err
 		}
@@ -162,7 +190,7 @@ func (r *TaskRepository) Reorder(ctx context.Context, id, columnID uuid.UUID, po
 		if position != nil {
 			newPosition = *position
 		}
-		if err := reorderWithinColumn(ctx, tx, id, columnID, oldPosition, newPosition, actorID); err != nil {
+		if err := reorderWithinColumn(ctx, tx, id, columnID, oldPosition, newPosition); err != nil {
 			return models.Task{}, err
 		}
 	}
@@ -171,8 +199,7 @@ func (r *TaskRepository) Reorder(ctx context.Context, id, columnID uuid.UUID, po
 		UPDATE tasks
 		SET position   = $1,
 		    column_id  = $2,
-		    updated_by = $4,
-		    updated_at = NOW()
+		    updated_by = $4
 		WHERE id = $3
 		  AND deleted_at IS NULL
 		RETURNING id, name, description, position, column_id, tag_id, status, created_by, updated_by, deleted_by, created_at, updated_at, deleted_at
@@ -189,7 +216,7 @@ func (r *TaskRepository) Reorder(ctx context.Context, id, columnID uuid.UUID, po
 		return models.Task{}, err
 	}
 
-	return task, nil
+	return r.get(ctx, task.ID)
 }
 
 func (r *TaskRepository) SoftDelete(ctx context.Context, id, columnID, actorID uuid.UUID) (models.Task, error) {

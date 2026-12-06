@@ -65,6 +65,10 @@ func AuthRequired(next http.Handler) http.Handler {
 			return
 		}
 
+		if detail := errorDetailFromCtx(r.Context()); detail != nil {
+			detail.UserID = userID
+		}
+
 		ctx := context.WithValue(r.Context(), UserIDKey, userID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

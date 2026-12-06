@@ -1,9 +1,10 @@
 package handler
 
 import (
+	"context"
+	"kanbano-api/internal/models"
 	"kanbano-api/internal/repository"
-	"kanbano-api/internal/utils"
-	"net/http"
+	"strings"
 )
 
 type LogHandler struct {
@@ -14,43 +15,26 @@ func NewLogHandler(repo *repository.LogRepository) *LogHandler {
 	return &LogHandler{repo: repo}
 }
 
-// List godoc
-// @Summary List request/error logs (admin only)
-// @Tags log
-// @Produce json
-// @Param level query string false "Log level" Enums(info, warning, error)
-// @Param limit query int false "Page size (default 50, max 200)"
-// @Param offset query int false "Page offset (default 0)"
-// @Success 200 {array} models.Log
-// @Failure 400 {object} ErrorResponse "invalid level | invalid limit | invalid offset"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} AdminForbiddenResponse "Caller is not an administrator (text/plain)"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /admin/logs [get]
-func (h *LogHandler) List(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
+type ListLogsInput struct {
+	Level  string `query:"level" enum:"info,warning,error" doc:"Log level"`
+	Search string `query:"search" maxLength:"200" doc:"Case-insensitive search in message and source (e.g. \"POST /api/v1/tags\", \"tag not found\")"`
+	PaginationInput
+}
 
+func (h *LogHandler) List(ctx context.Context, in *ListLogsInput) (*ListOutput[models.Log], error) {
 	var level *string
-	if raw := query.Get("level"); raw != "" {
-		if raw != "info" && raw != "warning" && raw != "error" {
-			badRequest(w, r, "invalid level")
-			return
-		}
-		level = &raw
+	if in.Level != "" {
+		level = &in.Level
 	}
 
-	limit, offset, ok := parsePagination(w, r)
-	if !ok {
-		return
+	var search *string
+	if s := strings.TrimSpace(in.Search); s != "" {
+		search = &s
 	}
 
-	logs, err := h.repo.List(r.Context(), level, limit, offset)
+	logs, err := h.repo.List(ctx, level, search, in.Limit, in.Offset)
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return nil, internalError(ctx, err)
 	}
-
-	utils.RespondJSON(w, http.StatusOK, logs)
+	return list(logs), nil
 }

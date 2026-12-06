@@ -29,7 +29,7 @@ const maxErrorBodyCapture = 2048
 
 // errorBodyWriter captures the bytes written to the response so they can be
 // logged in case of a server error (e.g. http.Error called by a handler or
-// a dependency like swag/http-swagger).
+// a dependency).
 type errorBodyWriter struct {
 	chimiddleware.WrapResponseWriter
 	body bytes.Buffer
@@ -72,6 +72,10 @@ func NewRequestLogger(logRepo *repository.LogRepository) func(http.Handler) http
 			r, errDetail := WithErrorDetail(r)
 
 			next.ServeHTTP(ww, r)
+
+			if errDetail.UserID != "" {
+				r = r.WithContext(context.WithValue(r.Context(), UserIDKey, errDetail.UserID))
+			}
 
 			status := ww.Status()
 			if status == 0 {

@@ -1,12 +1,11 @@
 package handler
 
 import (
+	"context"
 	"kanbano-api/internal/models"
 	"kanbano-api/internal/permissions"
 	"kanbano-api/internal/repository"
-	"kanbano-api/internal/utils"
 	"kanbano-api/internal/ws"
-	"net/http"
 
 	"github.com/google/uuid"
 )
@@ -17,195 +16,119 @@ type ColumnHandler struct {
 	hub  *ws.Hub
 }
 
-type createColumnBody struct {
-	Name string `json:"name" validate:"required,min=1,max=100"`
-}
-
-type updateColumnBody struct {
-	Name     *string `json:"name,omitempty" validate:"omitempty,min=1,max=100"`
-	Position *int    `json:"position,omitempty" validate:"omitempty,min=0,max=2147483647"`
-}
-
 func NewColumnHandler(repo *repository.ColumnRepository, role *repository.RoleRepository, hub *ws.Hub) *ColumnHandler {
 	return &ColumnHandler{repo: repo, role: role, hub: hub}
 }
 
-// Names godoc
-// @Summary List column names
-// @Tags column
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Success 200 {array} models.ColumnName
-// @Failure 400 {object} ErrorResponse "invalid id"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "guest access is limited to shared tasks"
-// @Failure 404 {object} ErrorResponse "workspace not found"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/names [get]
-func (h *ColumnHandler) Names(w http.ResponseWriter, r *http.Request) {
-	_, workspaceID, access, ok := requireWorkspace(w, r, h.role)
-	if !ok {
-		return
-	}
-
-	if !requirePermission(w, r, permissions.CanViewWorkspace(access), errGuestLimitedToTasks) {
-		return
-	}
-
-	names, err := h.repo.ListNames(r.Context(), workspaceID)
-	if err != nil {
-		serverError(w, r, err)
-		return
-	}
-
-	utils.RespondJSON(w, http.StatusOK, names)
+type ColumnNamesInput struct {
+	WorkspacePath
 }
 
-// parseColumnContext resolves the workspace like requireWorkspace, then
-// parses the {columnId} param. Columns have no access scope of their own:
-// the workspace roles apply.
-func (h *ColumnHandler) parseColumnContext(w http.ResponseWriter, r *http.Request) (userID, workspaceID, columnID uuid.UUID, access permissions.Access, ok bool) {
-	userID, workspaceID, access, ok = requireWorkspace(w, r, h.role)
-	if !ok {
-		return userID, workspaceID, columnID, access, ok
+func (h *ColumnHandler) Names(ctx context.Context, in *ColumnNamesInput) (*ListOutput[models.ColumnName], error) {
+	access, err := requireWorkspace(ctx, h.role, in.ID, uuid.Nil)
+	if err != nil {
+		return nil, err
 	}
 
-	columnID, ok = parseUUIDParam(w, r, "columnId")
-	return userID, workspaceID, columnID, access, ok
+	if err := requirePermission(ctx, permissions.CanViewWorkspace(access), errGuestLimitedToTasks); err != nil {
+		return nil, err
+	}
+
+	names, err := h.repo.ListNames(ctx, in.ID)
+	if err != nil {
+		return nil, internalError(ctx, err)
+	}
+	return list(names), nil
 }
 
 func (h *ColumnHandler) broadcastColumn(userID, workspaceID uuid.UUID, eventType ws.EventType, column models.Column) {
 	h.hub.Broadcast(userID, ws.Event{Type: eventType, WorkspaceID: &workspaceID, Data: column})
 }
 
-func (h *ColumnHandler) applyColumnChange(w http.ResponseWriter, r *http.Request, userID, workspaceID uuid.UUID, eventType ws.EventType, column models.Column, err error) bool {
-	if handleRepoError(w, r, err, "column not found") {
-		return false
+type CreateColumnInput struct {
+	WorkspacePath
+	Body struct {
+		Name string `json:"name" minLength:"1" maxLength:"100"`
 	}
-
-	h.broadcastColumn(userID, workspaceID, eventType, column)
-	return true
 }
 
-// Create godoc
-// @Summary Create a column
-// @Tags column
-// @Accept json
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Param body body createColumnBody true "Column to create"
-// @Success 201 {object} utils.CreateResponse
-// @Failure 400 {object} BadRequestResponse "invalid id | could not read body | could not decode body | errors: {field: message} (validation)"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "organisation owner or admin required"
-// @Failure 404 {object} ErrorResponse "workspace not found"
-// @Failure 415 {object} UnsupportedMediaTypeResponse
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns [post]
-func (h *ColumnHandler) Create(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, access, ok := requireWorkspace(w, r, h.role)
-	if !ok {
-		return
-	}
+func (h *ColumnHandler) Create(ctx context.Context, in *CreateColumnInput) (*CreatedOutput, error) {
+	userID := userIDFromContext(ctx)
 
-	if !requirePermission(w, r, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired) {
-		return
-	}
-
-	body, ok := utils.DecodeAndValidate[createColumnBody]("ColumnHandler.Create", w, r)
-	if !ok {
-		return
-	}
-
-	column, err := h.repo.Create(r.Context(), body.Name, workspaceID, userID)
+	access, err := requireWorkspace(ctx, h.role, in.ID, uuid.Nil)
 	if err != nil {
-		serverError(w, r, err)
-		return
+		return nil, err
 	}
-	h.broadcastColumn(userID, workspaceID, ws.ColumnCreated, column)
-	utils.RespondCreated(w, &column.ID)
+
+	if err := requirePermission(ctx, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired); err != nil {
+		return nil, err
+	}
+
+	column, err := h.repo.Create(ctx, in.Body.Name, in.ID, userID)
+	if err != nil {
+		return nil, internalError(ctx, err)
+	}
+	h.broadcastColumn(userID, in.ID, ws.ColumnCreated, column)
+	return created(column.ID), nil
 }
 
-// Update godoc
-// @Summary Update or reorder a column
-// @Tags column
-// @Accept json
-// @Produce json
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Param body body updateColumnBody true "Fields to update"
-// @Success 200 {object} utils.UpdateResponse
-// @Failure 400 {object} BadRequestResponse "invalid id | invalid columnId | could not read body | could not decode body | errors: {field: message} (validation)"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "edit access required"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found"
-// @Failure 415 {object} UnsupportedMediaTypeResponse
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId} [patch]
-func (h *ColumnHandler) Update(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, columnID, access, ok := h.parseColumnContext(w, r)
-	if !ok {
-		return
+type UpdateColumnInput struct {
+	ColumnPath
+	Body struct {
+		Name     *string `json:"name,omitempty" minLength:"1" maxLength:"100"`
+		Position *int    `json:"position,omitempty" minimum:"0" maximum:"2147483647"`
+	}
+}
+
+func (h *ColumnHandler) Update(ctx context.Context, in *UpdateColumnInput) (*UpdatedOutput, error) {
+	userID := userIDFromContext(ctx)
+
+	access, err := requireWorkspace(ctx, h.role, in.ID, uuid.Nil)
+	if err != nil {
+		return nil, err
 	}
 
-	if !requirePermission(w, r, permissions.CanEditContent(access), errEditAccessRequired) {
-		return
+	if err := requirePermission(ctx, permissions.CanEditContent(access), errEditAccessRequired); err != nil {
+		return nil, err
 	}
 
-	body, ok := utils.DecodeAndValidate[updateColumnBody]("ColumnHandler.Update", w, r)
-	if !ok {
-		return
+	column, err := h.repo.Update(ctx, in.ColumnID, in.ID, in.Body.Name, userID)
+	if err != nil {
+		return nil, repoError(ctx, err, "column not found")
 	}
 
-	column, err := h.repo.Update(r.Context(), columnID, workspaceID, body.Name, userID)
-	if handleRepoError(w, r, err, "column not found") {
-		return
-	}
-
-	if body.Position != nil {
-		column, err = h.repo.Reorder(r.Context(), columnID, workspaceID, *body.Position, userID)
-		if handleRepoError(w, r, err, "column not found") {
-			return
+	if in.Body.Position != nil {
+		column, err = h.repo.Reorder(ctx, in.ColumnID, in.ID, *in.Body.Position, userID)
+		if err != nil {
+			return nil, repoError(ctx, err, "column not found")
 		}
 	}
 
-	h.broadcastColumn(userID, workspaceID, ws.ColumnUpdated, column)
-	utils.RespondUpdated(w)
+	h.broadcastColumn(userID, in.ID, ws.ColumnUpdated, column)
+	return updated(), nil
 }
 
-// Delete godoc
-// @Summary Delete a column
-// @Description Soft-deletes a column.
-// @Tags column
-// @Param id path string true "Workspace ID"
-// @Param columnId path string true "Column ID"
-// @Success 204 "No Content"
-// @Failure 400 {object} ErrorResponse "invalid id | invalid columnId"
-// @Failure 401 {object} UnauthorizedResponse "Missing or invalid token (text/plain)"
-// @Failure 403 {object} ErrorResponse "organisation owner or admin required"
-// @Failure 404 {object} ErrorResponse "workspace not found | column not found"
-// @Failure 429 {object} TooManyRequestsResponse "Rate limit exceeded (text/plain)"
-// @Failure 500 {object} InternalErrorResponse
-// @Security BearerAuth
-// @Router /workspaces/{id}/columns/{columnId} [delete]
-func (h *ColumnHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	userID, workspaceID, columnID, access, ok := h.parseColumnContext(w, r)
-	if !ok {
-		return
+type DeleteColumnInput struct {
+	ColumnPath
+}
+
+func (h *ColumnHandler) Delete(ctx context.Context, in *DeleteColumnInput) (*struct{}, error) {
+	userID := userIDFromContext(ctx)
+
+	access, err := requireWorkspace(ctx, h.role, in.ID, uuid.Nil)
+	if err != nil {
+		return nil, err
 	}
 
-	if !requirePermission(w, r, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired) {
-		return
+	if err := requirePermission(ctx, permissions.CanCreateOrDeleteContent(access), errOwnerOrAdminRequired); err != nil {
+		return nil, err
 	}
 
-	column, err := h.repo.SoftDelete(r.Context(), columnID, workspaceID, userID)
-	if h.applyColumnChange(w, r, userID, workspaceID, ws.ColumnDeleted, column, err) {
-		utils.RespondDeleted(w)
+	column, err := h.repo.SoftDelete(ctx, in.ColumnID, in.ID, userID)
+	if err != nil {
+		return nil, repoError(ctx, err, "column not found")
 	}
+
+	h.broadcastColumn(userID, in.ID, ws.ColumnDeleted, column)
+	return nil, nil
 }

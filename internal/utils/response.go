@@ -28,28 +28,16 @@ func RespondJSON(w http.ResponseWriter, statusCode int, v any) {
 	}
 }
 
-func RespondCreated(w http.ResponseWriter, id *uuid.UUID) {
-	RespondJSON(w, http.StatusCreated, CreateResponse{Status: CreatedStatus, ID: id})
-}
-
 const UpdatedStatus = "updated"
 
 type UpdateResponse struct {
 	Status string `json:"status"`
 }
 
-func RespondUpdated(w http.ResponseWriter) {
-	RespondJSON(w, http.StatusOK, UpdateResponse{Status: UpdatedStatus})
-}
-
-func RespondDeleted(w http.ResponseWriter) {
-	w.WriteHeader(http.StatusNoContent)
-}
-
 type ErrorResponse struct {
 	Error string   `json:"error"`
 	Args  []string `json:"args"`
-} // @name ErrorResponse
+}
 
 func RespondError(w http.ResponseWriter, statusCode int, errorMessage string, args ...string) {
 	RespondJSON(w, statusCode, ErrorResponse{Error: errorMessage, Args: args})

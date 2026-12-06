@@ -14,15 +14,6 @@ import (
 	"github.com/joho/godotenv"
 )
 
-// @title Kanbano API
-// @version 1.0
-// @description.markdown
-// @host localhost:3000
-// @BasePath /api/v1
-// @securityDefinitions.apikey BearerAuth
-// @in header
-// @name Authorization
-// @description Neon Auth JWT (EdDSA), sent as "Bearer <token>".
 func main() {
 	_ = godotenv.Load()
 

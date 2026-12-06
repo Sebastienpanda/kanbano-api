@@ -201,7 +201,7 @@ Règles communes :
   `{ "role": "edit" }` seul, sur quelqu'un sans accès, le laisse `private`.
 - Chaque personne doit appartenir à l'organisation, sinon
   `404 member not found in this organisation`.
-- Dans `members`, un même `id` ne peut apparaître qu'une fois (`400` sinon).
+- Dans `members`, un même `id` ne peut apparaître qu'une fois (`422` sinon).
 - Si une vérification échoue, **rien** n'est appliqué (ni les membres, ni
   `name` / `description`).
 

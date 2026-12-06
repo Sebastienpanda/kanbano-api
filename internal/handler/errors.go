@@ -1,61 +1,77 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"kanbano-api/internal/logging"
 	"kanbano-api/internal/middleware"
-	"kanbano-api/internal/utils"
 	"log/slog"
-	"net/http"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/samber/oops"
 )
 
 const errDomain = "handler"
 
-func badRequest(w http.ResponseWriter, r *http.Request, msg string) {
-	middleware.SetErrorDetail(r, msg)
-	utils.RespondError(w, http.StatusBadRequest, msg)
+// The helpers below return the error a handler answers with, and record it
+// for NewRequestLogger. They each call middleware.SetErrorDetailContext
+// directly, so that the recorded file:line is their caller.
+
+func badRequestError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error400BadRequest(msg)
 }
 
-func notFound(w http.ResponseWriter, r *http.Request, msg string) {
-	middleware.SetErrorDetail(r, msg)
-	utils.RespondError(w, http.StatusNotFound, msg)
+func forbiddenError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error403Forbidden(msg)
 }
 
-func forbidden(w http.ResponseWriter, r *http.Request, msg string) {
-	middleware.SetErrorDetail(r, msg)
-	utils.RespondError(w, http.StatusForbidden, msg)
+func notFoundError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error404NotFound(msg)
 }
 
-func conflict(w http.ResponseWriter, r *http.Request, msg string) {
-	middleware.SetErrorDetail(r, msg)
-	utils.RespondError(w, http.StatusConflict, msg)
+func conflictError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error409Conflict(msg)
 }
 
-func gone(w http.ResponseWriter, r *http.Request, msg string) {
-	middleware.SetErrorDetail(r, msg)
-	utils.RespondError(w, http.StatusGone, msg)
+func goneError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error410Gone(msg)
 }
 
-func unprocessableEntity(w http.ResponseWriter, r *http.Request, msg string) {
-	middleware.SetErrorDetail(r, msg)
-	utils.RespondError(w, http.StatusUnprocessableEntity, msg)
+func unprocessableError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error422UnprocessableEntity(msg)
 }
 
-func serverError(w http.ResponseWriter, r *http.Request, err error) {
+func unavailableError(ctx context.Context, msg string) error {
+	middleware.SetErrorDetailContext(ctx, msg)
+	return huma.Error503ServiceUnavailable(msg)
+}
+
+func internalError(ctx context.Context, err error) error {
 	wrapped := oops.
 		In(errDomain).
 		Code("internal_server_error").
-		With("path", r.URL.Path).
-		With("method", r.Method).
 		Public("internal server error").
 		Wrapf(err, "unhandled error in request")
 
 	logging.Logger.Error("internal server error", slog.Any("error", wrapped))
-	middleware.SetErrorDetailFromError(r, wrapped)
-	utils.RespondError(w, http.StatusInternalServerError, oops.GetPublic(wrapped, "internal server error"))
+	middleware.SetErrorDetailFromErrorContext(ctx, wrapped)
+	return huma.Error500InternalServerError(oops.GetPublic(wrapped, "internal server error"))
+}
+
+// repoError answers a repository error: a 404 with notFoundMsg when no row
+// matched, a 500 otherwise.
+func repoError(ctx context.Context, err error, notFoundMsg string) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return notFoundError(ctx, notFoundMsg)
+	}
+	return internalError(ctx, err)
 }
 
 func safeGo(fn func()) {
@@ -68,16 +84,4 @@ func safeGo(fn func()) {
 			logging.Logger.Error("recovered panic in background task", slog.Any("error", err))
 		}
 	}()
-}
-
-func handleRepoError(w http.ResponseWriter, r *http.Request, err error, notFoundMsg string) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		notFound(w, r, notFoundMsg)
-		return true
-	}
-	serverError(w, r, err)
-	return true
 }

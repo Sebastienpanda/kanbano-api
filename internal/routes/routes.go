@@ -3,7 +3,6 @@ package routes
 import (
 	"kanbano-api/internal/brevo"
 	"kanbano-api/internal/handler"
-	"kanbano-api/internal/middleware"
 	"kanbano-api/internal/repository"
 	"kanbano-api/internal/storage"
 	"kanbano-api/internal/ws"
@@ -25,6 +24,7 @@ type repositories struct {
 	taskAssignee *repository.TaskAssigneeRepository
 	taskGuest    *repository.TaskGuestRepository
 	log          *repository.LogRepository
+	search       *repository.SearchRepository
 }
 
 func newRepositories(pool *pgxpool.Pool) repositories {
@@ -39,6 +39,7 @@ func newRepositories(pool *pgxpool.Pool) repositories {
 		taskAssignee: repository.NewTaskAssigneeRepository(pool),
 		taskGuest:    repository.NewTaskGuestRepository(pool),
 		log:          repository.NewLogRepository(pool),
+		search:       repository.NewSearchRepository(pool),
 	}
 }
 
@@ -54,6 +55,7 @@ type handlers struct {
 	ws           *handler.WSHandler
 	brevo        *handler.BrevoHandler
 	log          *handler.LogHandler
+	search       *handler.SearchHandler
 }
 
 func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handlers {
@@ -92,10 +94,11 @@ func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handler
 			InvitationTplID: invitationTplID,
 			FrontendBaseURL: os.Getenv("FRONTEND_URL"),
 		}),
-		role:  handler.NewRoleHandler(repos.role, repos.organisation, repos.workspace),
-		ws:    handler.NewWSHandler(hub),
-		brevo: handler.NewBrevoHandler(os.Getenv("BREVO_WEBHOOK_SECRET"), os.Getenv("DISCORD_WEBHOOK_URL")),
-		log:   handler.NewLogHandler(repos.log),
+		role:   handler.NewRoleHandler(repos.role, repos.organisation, repos.workspace),
+		ws:     handler.NewWSHandler(hub),
+		brevo:  handler.NewBrevoHandler(os.Getenv("BREVO_WEBHOOK_SECRET"), os.Getenv("DISCORD_WEBHOOK_URL")),
+		log:    handler.NewLogHandler(repos.log),
+		search: handler.NewSearchHandler(repos.search),
 	}
 }
 
@@ -106,26 +109,18 @@ func RegisterRoutes(r *chi.Mux, pool *pgxpool.Pool, store *storage.Client) {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/ws", h.ws.Serve)
-		SwaggerRoutes(r)
 
-		r.Group(func(r chi.Router) {
-			r.Use(middleware.AuthRequired)
-
-			Workspaces(r, Handlers{
-				Workspace:    h.workspace,
-				Column:       h.column,
-				Task:         h.task,
-				TaskGuest:    h.taskGuest,
-				Organisation: h.organisation,
-				Role:         h.role,
-			})
-			TagsRoutes(r, h.tag)
-			UsersRoutes(r, h.user)
-			OrganisationRoutes(r, h.organisation)
-			RoleRoutes(r, h.role)
-			TaskGuestRoutes(r, h.taskGuest)
-			LogRoutes(r, h.log)
-		})
+		api := newProtectedGroup(newHumaAPI(r))
+		WorkspaceRoutes(api, h.workspace)
+		ColumnRoutes(api, h.column)
+		TaskRoutes(api, h.task)
+		TaskGuestRoutes(api, h.taskGuest)
+		RoleRoutes(api, h.role)
+		TagsRoutes(api, h.tag)
+		UsersRoutes(api, h.user)
+		OrganisationRoutes(api, h.organisation)
+		LogRoutes(api, h.log)
+		SearchRoutes(api, h.search)
 	})
 
 	HealthRoutes(r)

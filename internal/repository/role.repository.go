@@ -10,6 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// actionRead is the CASL action that lets the caller see a subject.
+const actionRead = "read"
+
 // RoleRepository resolves the caller's roles from the workspace_access and
 // task_guest_access views (migration 000052), which hold the access rules.
 // What those roles allow is decided by the permissions package.
@@ -148,9 +151,9 @@ func (r *RoleRepository) BuildWorkspaceAbilities(ctx context.Context, workspaceI
 	}
 
 	rules := []models.AbilityRule{
-		{Action: "read", Subject: "Workspace", Conditions: workspace},
-		{Action: "read", Subject: "Column", Conditions: content},
-		{Action: "read", Subject: "Task", Conditions: content},
+		{Action: actionRead, Subject: "Workspace", Conditions: workspace},
+		{Action: actionRead, Subject: "Column", Conditions: content},
+		{Action: actionRead, Subject: "Task", Conditions: content},
 	}
 	add := func(allowed bool, subject string, conditions map[string]any, actions ...string) {
 		if !allowed {
@@ -179,11 +182,11 @@ func (r *RoleRepository) buildGuestAbilities(ctx context.Context, workspaceID, u
 	}
 
 	rules := []models.AbilityRule{
-		{Action: "read", Subject: "Workspace", Conditions: map[string]any{"id": workspaceID}},
+		{Action: actionRead, Subject: "Workspace", Conditions: map[string]any{"id": workspaceID}},
 	}
 	for _, tr := range taskRoles {
 		task := map[string]any{"id": tr.TaskID}
-		rules = append(rules, models.AbilityRule{Action: "read", Subject: "Task", Conditions: task})
+		rules = append(rules, models.AbilityRule{Action: actionRead, Subject: "Task", Conditions: task})
 		if tr.Role == permissions.Edit {
 			rules = append(rules, models.AbilityRule{Action: "update", Subject: "Task", Fields: []string{"description"}, Conditions: task})
 		}
