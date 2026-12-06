@@ -24,6 +24,7 @@ type repositories struct {
 	taskAssignee *repository.TaskAssigneeRepository
 	taskGuest    *repository.TaskGuestRepository
 	log          *repository.LogRepository
+	search       *repository.SearchRepository
 }
 
 func newRepositories(pool *pgxpool.Pool) repositories {
@@ -38,6 +39,7 @@ func newRepositories(pool *pgxpool.Pool) repositories {
 		taskAssignee: repository.NewTaskAssigneeRepository(pool),
 		taskGuest:    repository.NewTaskGuestRepository(pool),
 		log:          repository.NewLogRepository(pool),
+		search:       repository.NewSearchRepository(pool),
 	}
 }
 
@@ -53,6 +55,7 @@ type handlers struct {
 	ws           *handler.WSHandler
 	brevo        *handler.BrevoHandler
 	log          *handler.LogHandler
+	search       *handler.SearchHandler
 }
 
 func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handlers {
@@ -91,10 +94,11 @@ func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handler
 			InvitationTplID: invitationTplID,
 			FrontendBaseURL: os.Getenv("FRONTEND_URL"),
 		}),
-		role:  handler.NewRoleHandler(repos.role, repos.organisation, repos.workspace),
-		ws:    handler.NewWSHandler(hub),
-		brevo: handler.NewBrevoHandler(os.Getenv("BREVO_WEBHOOK_SECRET"), os.Getenv("DISCORD_WEBHOOK_URL")),
-		log:   handler.NewLogHandler(repos.log),
+		role:   handler.NewRoleHandler(repos.role, repos.organisation, repos.workspace),
+		ws:     handler.NewWSHandler(hub),
+		brevo:  handler.NewBrevoHandler(os.Getenv("BREVO_WEBHOOK_SECRET"), os.Getenv("DISCORD_WEBHOOK_URL")),
+		log:    handler.NewLogHandler(repos.log),
+		search: handler.NewSearchHandler(repos.search),
 	}
 }
 
@@ -116,6 +120,7 @@ func RegisterRoutes(r *chi.Mux, pool *pgxpool.Pool, store *storage.Client) {
 		UsersRoutes(api, h.user)
 		OrganisationRoutes(api, h.organisation)
 		LogRoutes(api, h.log)
+		SearchRoutes(api, h.search)
 	})
 
 	HealthRoutes(r)
