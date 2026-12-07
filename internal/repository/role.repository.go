@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"kanbano-api/internal/billing"
 	"kanbano-api/internal/models"
 	"kanbano-api/internal/permissions"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,8 +28,16 @@ func NewRoleRepository(db *pgxpool.Pool) *RoleRepository {
 
 // ResolveAccess returns the user's roles on the workspace, in one query. The
 // guest role is resolved for taskID; pass uuid.Nil when no task is involved.
+// The plan of the organisation's owner may make the workspace read-only
+// (see billing.WorkspaceReadOnly).
 func (r *RoleRepository) ResolveAccess(ctx context.Context, workspaceID, taskID, userID uuid.UUID) (permissions.Access, error) {
-	var a permissions.Access
+	var (
+		a           permissions.Access
+		trialEndsAt *time.Time
+		subPlan     *string
+		subStatus   *string
+		rank        *int
+	)
 	row := r.db.QueryRow(ctx, `
 		SELECT
 			COALESCE(wa.org_role, ''),
@@ -39,15 +49,42 @@ func (r *RoleRepository) ResolveAccess(ctx context.Context, workspaceID, taskID,
 			EXISTS(
 				SELECT 1 FROM task_guest_access tga
 				WHERE tga.workspace_id = $1 AND tga.user_id = $3
+			),
+			owner.trial_ends_at,
+			s.plan,
+			s.status,
+			(
+				SELECT COUNT(*)::int + 1
+				FROM workspaces w2
+				WHERE w2.organisation_id = w.organisation_id
+				  AND w2.deleted_at IS NULL
+				  AND (w2.last_activity_at, w2.id) > (w.last_activity_at, w.id)
 			)
 		FROM (SELECT 1) AS one
 		LEFT JOIN workspace_access wa ON wa.workspace_id = $1 AND wa.user_id = $3
+		LEFT JOIN workspaces w ON w.id = $1
+		LEFT JOIN organisations o ON o.id = w.organisation_id
+		LEFT JOIN users owner ON owner.id = o.user_id
+		LEFT JOIN subscriptions s ON s.user_id = o.user_id
 		`,
 		workspaceID,
 		taskID,
 		userID)
-	err := row.Scan(&a.OrgRole, &a.WorkspaceRole, &a.GuestRole, &a.IsGuest)
-	return a, err
+	err := row.Scan(&a.OrgRole, &a.WorkspaceRole, &a.GuestRole, &a.IsGuest, &trialEndsAt, &subPlan, &subStatus, &rank)
+	if err != nil || trialEndsAt == nil || rank == nil {
+		return a, err
+	}
+
+	var sub *billing.Subscription
+	if subPlan != nil && subStatus != nil {
+		sub = &billing.Subscription{Plan: billing.Plan(*subPlan), Status: *subStatus}
+	}
+	plan := billing.Effective(sub, *trialEndsAt, time.Now())
+	member := a.OrgRole == permissions.Admin || a.OrgRole == permissions.Member
+	a.ReadOnly = billing.WorkspaceReadOnly(plan, *rank, member)
+	a.Restricted = !billing.IsProLike(plan)
+	a.GuestLimit = billing.GuestLimit(plan)
+	return a, nil
 }
 
 // TaskInWorkspace reports whether the task exists (not deleted) in the

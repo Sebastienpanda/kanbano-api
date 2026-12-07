@@ -18,6 +18,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1
 	github.com/samber/oops v1.23.2
+	github.com/stripe/stripe-go/v87 v87.2.0
 	golang.org/x/image v0.48.0
 	golang.org/x/time v0.16.0
 )
@@ -40,6 +41,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/oklog/ulid/v2 v2.1.2 // indirect
 	github.com/samber/lo v1.53.0 // indirect
+	github.com/shopspring/decimal v1.5.0 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect

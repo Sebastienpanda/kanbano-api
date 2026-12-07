@@ -33,6 +33,17 @@ type Access struct {
 	// IsGuest reports whether the caller is a guest on at least one task of
 	// the workspace.
 	IsGuest bool
+	// ReadOnly reports whether the plan of the organisation's owner leaves
+	// the workspace read-only for the caller: no plan, a workspace beyond
+	// the Essentiel limit, or a member of an organisation without Pro. The
+	// owner may still delete it.
+	ReadOnly bool
+	// Restricted reports whether the organisation's owner has no Pro (nor
+	// trial): they may not share its workspaces with members.
+	Restricted bool
+	// GuestLimit is how many guests the organisation may have on its tasks,
+	// -1 for no limit.
+	GuestLimit int
 }
 
 // CanSeeWorkspace reports whether the workspace exists for the caller: as a
@@ -50,8 +61,11 @@ func CanViewWorkspace(a Access) bool {
 
 // CanEditWorkspace reports whether the caller may rename the workspace and,
 // more generally, manage it: the owner, or an admin it is shared with,
-// whatever their View/Edit role on it.
+// whatever their View/Edit role on it, unless it is read-only.
 func CanEditWorkspace(a Access) bool {
+	if a.ReadOnly {
+		return false
+	}
 	return a.OrgRole == Owner || (a.OrgRole == Admin && a.WorkspaceRole != "")
 }
 
@@ -61,7 +75,8 @@ func CanCreateWorkspace(orgRole string) bool {
 	return orgRole == Owner
 }
 
-// CanDeleteWorkspace reports whether the caller may delete the workspace.
+// CanDeleteWorkspace reports whether the caller may delete the workspace,
+// even read-only: deleting one frees a slot of the plan.
 func CanDeleteWorkspace(a Access) bool {
 	return a.OrgRole == Owner
 }
@@ -75,15 +90,15 @@ func CanCreateOrDeleteContent(a Access) bool {
 // CanEditContent reports whether the caller may modify and reorder columns
 // and tasks.
 func CanEditContent(a Access) bool {
-	return CanEditWorkspace(a) || a.WorkspaceRole == Edit
+	return CanEditWorkspace(a) || (a.WorkspaceRole == Edit && !a.ReadOnly)
 }
 
 // CanManageWorkspaceAccess reports whether the caller may share the
 // workspace with a user whose organisation role is targetOrgRole, change
 // their View/Edit role or remove their access. Nobody touches the owner; an
-// admin only manages members.
+// admin only manages members. Sharing needs Pro.
 func CanManageWorkspaceAccess(a Access, targetOrgRole string) bool {
-	if targetOrgRole == Owner {
+	if targetOrgRole == Owner || a.ReadOnly || a.Restricted {
 		return false
 	}
 	if a.OrgRole == Owner {
@@ -127,5 +142,11 @@ func CanViewTask(a Access) bool {
 // description of the task requested in a. It is the only field a guest
 // with Edit may change.
 func CanEditTaskDescription(a Access) bool {
-	return CanEditContent(a) || a.GuestRole == Edit
+	return CanEditContent(a) || (a.GuestRole == Edit && !a.ReadOnly)
+}
+
+// CanAddGuest reports whether the organisation may have one more guest,
+// given the guests it already has on its tasks.
+func CanAddGuest(a Access, guests int) bool {
+	return a.GuestLimit < 0 || guests < a.GuestLimit
 }

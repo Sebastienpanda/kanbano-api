@@ -24,10 +24,11 @@ type WorkspaceHandler struct {
 	organisation *repository.OrganisationRepository
 	store        *storage.Client
 	hub          *ws.Hub
+	billing      *BillingHandler
 }
 
-func NewWorkspaceHandler(repo *repository.WorkspaceRepository, role *repository.RoleRepository, organisation *repository.OrganisationRepository, store *storage.Client, hub *ws.Hub) *WorkspaceHandler {
-	return &WorkspaceHandler{repo: repo, role: role, organisation: organisation, store: store, hub: hub}
+func NewWorkspaceHandler(repo *repository.WorkspaceRepository, role *repository.RoleRepository, organisation *repository.OrganisationRepository, store *storage.Client, hub *ws.Hub, billing *BillingHandler) *WorkspaceHandler {
+	return &WorkspaceHandler{repo: repo, role: role, organisation: organisation, store: store, hub: hub, billing: billing}
 }
 
 func (h *WorkspaceHandler) resolveAssigneeAvatars(detail *models.WorkspaceDetail) {
@@ -109,6 +110,9 @@ func (h *WorkspaceHandler) Create(ctx context.Context, in *CreateWorkspaceInput)
 		return nil, internalError(ctx, err)
 	}
 	if err := requirePermission(ctx, permissions.CanCreateWorkspace(orgRole), errOwnerRequired); err != nil {
+		return nil, err
+	}
+	if err := h.billing.requireWorkspaceSlot(ctx, userID, organisationID); err != nil {
 		return nil, err
 	}
 

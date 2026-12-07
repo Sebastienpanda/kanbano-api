@@ -22,6 +22,7 @@ type OrganisationHandler struct {
 	mailer          *brevo.Client
 	invitationTplID int
 	frontendBaseURL string
+	billing         *BillingHandler
 }
 
 type OrganisationHandlerConfig struct {
@@ -31,6 +32,7 @@ type OrganisationHandlerConfig struct {
 	Mailer          *brevo.Client
 	InvitationTplID int
 	FrontendBaseURL string
+	Billing         *BillingHandler
 }
 
 func NewOrganisationHandler(cfg OrganisationHandlerConfig) *OrganisationHandler {
@@ -41,6 +43,7 @@ func NewOrganisationHandler(cfg OrganisationHandlerConfig) *OrganisationHandler 
 		mailer:          cfg.Mailer,
 		invitationTplID: cfg.InvitationTplID,
 		frontendBaseURL: cfg.FrontendBaseURL,
+		billing:         cfg.Billing,
 	}
 }
 
@@ -153,6 +156,7 @@ func (h *OrganisationHandler) Delete(ctx context.Context, in *DeleteOrganisation
 	if err := h.repo.SoftDelete(ctx, in.OrgID, userIDFromContext(ctx)); err != nil {
 		return nil, repoError(ctx, err, "organisation not found")
 	}
+	h.billing.syncMembersLater(userIDFromContext(ctx))
 	return nil, nil
 }
 
@@ -207,6 +211,7 @@ func (h *OrganisationHandler) RemoveMember(ctx context.Context, in *RemoveMember
 	if err := h.repo.RemoveMember(ctx, in.OrgID, in.MemberID); err != nil {
 		return nil, repoError(ctx, err, "member not found")
 	}
+	h.billing.syncMembersLater(userIDFromContext(ctx))
 	return nil, nil
 }
 
@@ -270,6 +275,9 @@ func (h *OrganisationHandler) Invite(ctx context.Context, in *InviteInput) (*Cre
 	}
 
 	if err := requirePermission(ctx, permissions.CanManageOrg(role), errOwnerRequired); err != nil {
+		return nil, err
+	}
+	if err := h.billing.requireMembersAllowed(ctx, userID); err != nil {
 		return nil, err
 	}
 
@@ -378,13 +386,22 @@ func (h *OrganisationHandler) UpdateInvitationStatus(ctx context.Context, in *Up
 		return nil, repoError(ctx, err, "user not found")
 	}
 
-	if in.Body.Status == "accepted" {
-		_, err = h.repo.AcceptInvitation(ctx, in.ID, userID, user.Email)
-	} else {
-		_, err = h.repo.DeclineInvitation(ctx, in.ID, user.Email)
+	if in.Body.Status != "accepted" {
+		if _, err := h.repo.DeclineInvitation(ctx, in.ID, user.Email); err != nil {
+			return nil, repoError(ctx, err, "invitation not found")
+		}
+		return updated(), nil
 	}
+
+	invitation, err := h.repo.AcceptInvitation(ctx, in.ID, userID, user.Email)
 	if err != nil {
 		return nil, repoError(ctx, err, "invitation not found")
+	}
+	ownerID, err := h.billing.repo.OrganisationOwner(ctx, invitation.OrganisationID)
+	if err != nil {
+		logging.Logger.Error("failed to find organisation owner to bill the new member", slog.Any("error", err))
+	} else {
+		h.billing.syncMembersLater(ownerID)
 	}
 	return updated(), nil
 }
