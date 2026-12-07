@@ -27,6 +27,7 @@ type TaskGuestHandler struct {
 	mailer          *brevo.Client
 	invitationTplID int
 	frontendBaseURL string
+	billing         *BillingHandler
 }
 
 type TaskGuestHandlerConfig struct {
@@ -38,6 +39,7 @@ type TaskGuestHandlerConfig struct {
 	Mailer          *brevo.Client
 	InvitationTplID int
 	FrontendBaseURL string
+	Billing         *BillingHandler
 }
 
 func NewTaskGuestHandler(cfg TaskGuestHandlerConfig) *TaskGuestHandler {
@@ -50,6 +52,7 @@ func NewTaskGuestHandler(cfg TaskGuestHandlerConfig) *TaskGuestHandler {
 		mailer:          cfg.Mailer,
 		invitationTplID: cfg.InvitationTplID,
 		frontendBaseURL: cfg.FrontendBaseURL,
+		billing:         cfg.Billing,
 	}
 }
 
@@ -64,7 +67,11 @@ type InviteTaskGuestInput struct {
 func (h *TaskGuestHandler) Invite(ctx context.Context, in *InviteTaskGuestInput) (*CreatedOutput, error) {
 	userID := userIDFromContext(ctx)
 
-	if err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
+	access, err := h.requireGuestManagement(ctx, in.TaskPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.billing.requireGuestSlot(ctx, access, in.ID, in.Body.Email); err != nil {
 		return nil, err
 	}
 
@@ -90,15 +97,15 @@ func (h *TaskGuestHandler) Invite(ctx context.Context, in *InviteTaskGuestInput)
 
 // requireGuestManagement checks that the task exists in the column of the
 // workspace and that the caller may manage its guests.
-func (h *TaskGuestHandler) requireGuestManagement(ctx context.Context, in TaskPath) error {
+func (h *TaskGuestHandler) requireGuestManagement(ctx context.Context, in TaskPath) (permissions.Access, error) {
 	access, err := requireColumn(ctx, h.role, h.columnRepo, in.ColumnPath, in.TaskID)
 	if err != nil {
-		return err
+		return access, err
 	}
 	if err := requireTaskInColumn(ctx, h.taskRepo, in); err != nil {
-		return err
+		return access, err
 	}
-	return requirePermission(ctx, permissions.CanInviteGuest(access), errOwnerOrAdminRequired)
+	return access, requirePermission(ctx, permissions.CanInviteGuest(access), errOwnerOrAdminRequired)
 }
 
 // notifyGuest emails the invitation to the guest, on behalf of inviterID.
@@ -143,7 +150,7 @@ type SentTaskGuestInvitationsInput struct {
 }
 
 func (h *TaskGuestHandler) SentInvitations(ctx context.Context, in *SentTaskGuestInvitationsInput) (*ListOutput[models.TaskGuest], error) {
-	if err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
+	if _, err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
 		return nil, err
 	}
 
@@ -167,7 +174,7 @@ type SetTaskGuestRoleInput struct {
 }
 
 func (h *TaskGuestHandler) SetRole(ctx context.Context, in *SetTaskGuestRoleInput) (*UpdatedOutput, error) {
-	if err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
+	if _, err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
 		return nil, err
 	}
 
@@ -182,7 +189,7 @@ type RemoveTaskGuestInput struct {
 }
 
 func (h *TaskGuestHandler) Remove(ctx context.Context, in *RemoveTaskGuestInput) (*struct{}, error) {
-	if err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
+	if _, err := h.requireGuestManagement(ctx, in.TaskPath); err != nil {
 		return nil, err
 	}
 

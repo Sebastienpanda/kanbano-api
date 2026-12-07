@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"kanbano-api/internal/billing"
 	"kanbano-api/internal/brevo"
 	"kanbano-api/internal/handler"
 	"kanbano-api/internal/repository"
@@ -25,6 +26,7 @@ type repositories struct {
 	taskGuest    *repository.TaskGuestRepository
 	log          *repository.LogRepository
 	search       *repository.SearchRepository
+	billing      *repository.BillingRepository
 }
 
 func newRepositories(pool *pgxpool.Pool) repositories {
@@ -40,6 +42,7 @@ func newRepositories(pool *pgxpool.Pool) repositories {
 		taskGuest:    repository.NewTaskGuestRepository(pool),
 		log:          repository.NewLogRepository(pool),
 		search:       repository.NewSearchRepository(pool),
+		billing:      repository.NewBillingRepository(pool),
 	}
 }
 
@@ -56,14 +59,20 @@ type handlers struct {
 	brevo        *handler.BrevoHandler
 	log          *handler.LogHandler
 	search       *handler.SearchHandler
+	billing      *handler.BillingHandler
 }
 
 func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handlers {
 	invitationTplID, _ := strconv.Atoi(os.Getenv("BREVO_INVITATION_TEMPLATE_ID"))
 	mailer := brevo.NewClient(os.Getenv("BREVO_API_KEY"))
+	billingHandler := handler.NewBillingHandler(
+		repos.billing,
+		billing.NewClient(os.Getenv("STRIPE_SECRET_KEY"), os.Getenv("STRIPE_WEBHOOK_SECRET")),
+		os.Getenv("FRONTEND_URL"),
+	)
 
 	return handlers{
-		workspace: handler.NewWorkspaceHandler(repos.workspace, repos.role, repos.organisation, store, hub),
+		workspace: handler.NewWorkspaceHandler(repos.workspace, repos.role, repos.organisation, store, hub, billingHandler),
 		column:    handler.NewColumnHandler(repos.column, repos.role, hub),
 		task: handler.NewTaskHandler(handler.TaskHandlerDeps{
 			Repo:         repos.task,
@@ -83,6 +92,7 @@ func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handler
 			Mailer:          mailer,
 			InvitationTplID: invitationTplID,
 			FrontendBaseURL: os.Getenv("FRONTEND_URL"),
+			Billing:         billingHandler,
 		}),
 		tag:  handler.NewTagHandler(repos.tag),
 		user: handler.NewUserHandler(repos.user, store, hub),
@@ -93,12 +103,14 @@ func newHandlers(repos repositories, store *storage.Client, hub *ws.Hub) handler
 			Mailer:          mailer,
 			InvitationTplID: invitationTplID,
 			FrontendBaseURL: os.Getenv("FRONTEND_URL"),
+			Billing:         billingHandler,
 		}),
-		role:   handler.NewRoleHandler(repos.role, repos.organisation, repos.workspace),
-		ws:     handler.NewWSHandler(hub),
-		brevo:  handler.NewBrevoHandler(os.Getenv("BREVO_WEBHOOK_SECRET"), os.Getenv("DISCORD_WEBHOOK_URL")),
-		log:    handler.NewLogHandler(repos.log),
-		search: handler.NewSearchHandler(repos.search),
+		role:    handler.NewRoleHandler(repos.role, repos.organisation, repos.workspace),
+		ws:      handler.NewWSHandler(hub),
+		brevo:   handler.NewBrevoHandler(os.Getenv("BREVO_WEBHOOK_SECRET"), os.Getenv("DISCORD_WEBHOOK_URL")),
+		log:     handler.NewLogHandler(repos.log),
+		search:  handler.NewSearchHandler(repos.search),
+		billing: billingHandler,
 	}
 }
 
@@ -121,8 +133,10 @@ func RegisterRoutes(r *chi.Mux, pool *pgxpool.Pool, store *storage.Client) {
 		OrganisationRoutes(api, h.organisation)
 		LogRoutes(api, h.log)
 		SearchRoutes(api, h.search)
+		BillingRoutes(api, h.billing)
 	})
 
 	HealthRoutes(r)
 	BrevoRoutes(r, h.brevo)
+	StripeWebhookRoutes(r, h.billing)
 }
